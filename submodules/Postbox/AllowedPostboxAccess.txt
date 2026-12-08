@@ -94,6 +94,8 @@ submodules/SettingsUI/Sources/Notifications/NotificationsAndSoundsController.swi
 submodules/SettingsUI/Sources/NotificationsPeerCategoryController.swift
 submodules/SettingsUI/Sources/ReactionNotificationSettingsController.swift
 submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift
+# Telewhite fork: applies the auto cache cleanup limit to the live MediaBox (TelegramEngine has no API for it).
+submodules/SettingsUI/Sources/TelewhiteModsController.swift
 submodules/SettingsUI/Sources/Text Size/TextSizeSelectionController.swift
 submodules/SettingsUI/Sources/ThemePickerGridItem.swift
 submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
