@@ -387,6 +387,8 @@ private final class TelewhiteModsControllerArguments {
     // Telewhite: same stock picker, opened on its Messages section, which is what
     // actually edits the outgoing bubble color.
     let openBubbleColorPicker: () -> Void
+    // Telewhite: «Журнал уведомлений» — share / copy / clear.
+    let openPushJournal: () -> Void
 
     init(
         updateSettings: @escaping ((TelewhiteModsSettings) -> TelewhiteModsSettings) -> Void,
@@ -394,7 +396,8 @@ private final class TelewhiteModsControllerArguments {
         openTab: @escaping (TelewhiteModsTab) -> Void = { _ in },
         openDebug: @escaping () -> Void = {},
         openAccentColorPicker: @escaping () -> Void = {},
-        openBubbleColorPicker: @escaping () -> Void = {}
+        openBubbleColorPicker: @escaping () -> Void = {},
+        openPushJournal: @escaping () -> Void = {}
     ) {
         self.updateSettings = updateSettings
         self.updateTranslationSettings = updateTranslationSettings
@@ -402,6 +405,7 @@ private final class TelewhiteModsControllerArguments {
         self.openDebug = openDebug
         self.openAccentColorPicker = openAccentColorPicker
         self.openBubbleColorPicker = openBubbleColorPicker
+        self.openPushJournal = openPushJournal
     }
 }
 
@@ -573,6 +577,7 @@ private enum TelewhiteModsEntry: ItemListNodeEntry, Equatable {
     case pushStatus(String, String)
     case pushToken(String, String)
     case lastVideoSend(String, String)
+    case pushJournal(String, String)
     case debugMenu(String)
     case developerInfo(String)
     
@@ -604,7 +609,7 @@ private enum TelewhiteModsEntry: ItemListNodeEntry, Equatable {
             return TelewhiteModsSection.chatListLook.rawValue
         case .settingsIconsHeader, .settingsIconVariant, .settingsIconsInfo:
             return TelewhiteModsSection.settingsIcons.rawValue
-        case .developerHeader, .pushSession, .pushStatus, .pushToken, .lastVideoSend, .debugMenu, .developerInfo:
+        case .developerHeader, .pushSession, .pushStatus, .pushToken, .lastVideoSend, .pushJournal, .debugMenu, .developerInfo:
             return TelewhiteModsSection.developer.rawValue
         }
     }
@@ -796,6 +801,8 @@ private enum TelewhiteModsEntry: ItemListNodeEntry, Equatable {
         // out instead: the row keeps its position and the two below it move up a range.
         case .lastVideoSend:
             return 806
+        case .pushJournal:
+            return 807
         case .debugMenu:
             return 810
         case .developerInfo:
@@ -1118,6 +1125,10 @@ private enum TelewhiteModsEntry: ItemListNodeEntry, Equatable {
             })
         case let .lastVideoSend(text, value):
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: text, label: value, labelStyle: .multilineDetailText, sectionId: self.section, style: .blocks, disclosureStyle: .none, action: nil)
+        case let .pushJournal(text, value):
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: text, label: value, labelStyle: .multilineDetailText, sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: {
+                arguments.openPushJournal()
+            })
         case let .pushSession(text, value):
             // Telewhite: which app the *server* thinks this authorization belongs to. Push
             // delivery is decided by that app's api_id, not by the installed binary, so this
@@ -1641,6 +1652,7 @@ private func telewhiteModsEntries(tab: TelewhiteModsTab, settings: TelewhiteMods
         // no-recompression path ran or why it did not. Written by the converter itself.
         let lastVideoSend = defaults.string(forKey: "telewhite.debug.lastVideoSend") ?? strings.text("No video sent yet", "Видео ещё не отправлялось")
         entries.append(.lastVideoSend(strings.text("Last video send", "Последняя отправка видео"), lastVideoSend))
+        entries.append(.pushJournal(strings.text("Push Journal", "Журнал уведомлений"), telewhitePushJournalLabel(isRussian: strings.isRussian)))
         entries.append(.debugMenu(strings.text("Debug Menu", "Меню отладки")))
         entries.append(.developerInfo(strings.text("Push registration diagnostics and debug tools.", "Диагностика пушей и инструменты отладки.")))
     }
@@ -1816,6 +1828,9 @@ private func telewhiteModsSectionController(context: AccountContext, tab: Telewh
                 }).start()
             })
         })
+    }, openPushJournal: {
+        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+        telewhitePresentPushJournalActions(context: context, isRussian: TelewhiteModsStrings(presentationData: presentationData).isRussian)
     })
 
     let translationSettings = context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.translationSettings])
