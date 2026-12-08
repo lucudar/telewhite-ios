@@ -3995,7 +3995,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             // Softened from 0.72: the content fade above now actually applies, and two
             // heavy dimmers stacked on the same bubble left the text barely readable —
             // the point of preserving a deleted message is being able to read it.
-            telewhiteDeletedOverlayNode.customHighlightColor = UIColor.black.withAlphaComponent(0.45)
+            // Follow the bubble's text contrast: pale overlays preserve dark text on bright
+            // accent bubbles. Keep opacity on the node rather than in UIImageView's tint.
+            let telewhiteDimmedMessageTheme = incoming ? item.presentationData.theme.theme.chat.message.incoming : item.presentationData.theme.theme.chat.message.outgoing
+            let telewhiteDimmerIsDark = telewhiteDimmedMessageTheme.primaryTextColor.lightness > 0.5
+            telewhiteDeletedOverlayNode.customHighlightColor = telewhiteDimmerIsDark ? UIColor.black : UIColor.white
+            telewhiteDeletedOverlayNode.alpha = 0.45
             telewhiteDeletedOverlayNode.setType(type: backgroundType, highlighted: true, graphics: graphics, maskMode: true, hasWallpaper: true, transition: .immediate, backgroundNode: nil)
             telewhiteDeletedOverlayNode.frame = backgroundFrame
             telewhiteDeletedOverlayNode.updateLayout(size: backgroundFrame.size, transition: .immediate)
