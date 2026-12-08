@@ -142,9 +142,27 @@ public struct TelewhiteModsSettings: Equatable {
         return "ru"
     }
 
-    public static var current: TelewhiteModsSettings {
+    // Swift initialises static let properties once, including concurrent first reads.
+    // Migrate only the legacy stealth keys, without save() or a change notification:
+    // observers may read current again, and unrelated defaults must stay untouched.
+    private static let migratedDefaults: UserDefaults = {
         let defaults = UserDefaults.standard
-        var settings = TelewhiteModsSettings(
+        let anyStealth = defaults.bool(forKey: Key.ghostMode) || defaults.bool(forKey: Key.hideOnlineStatus) || defaults.bool(forKey: Key.hideTypingStatus) || defaults.bool(forKey: Key.hideReadReceipts) || defaults.bool(forKey: Key.ghostStories)
+        let allStealth = defaults.bool(forKey: Key.ghostMode) && defaults.bool(forKey: Key.hideOnlineStatus) && defaults.bool(forKey: Key.hideTypingStatus) && defaults.bool(forKey: Key.hideReadReceipts) && defaults.bool(forKey: Key.ghostStories)
+        // Normalise old half-on states upward: do not expose what was already hidden.
+        if anyStealth && !allStealth {
+            defaults.set(true, forKey: Key.ghostMode)
+            defaults.set(true, forKey: Key.hideOnlineStatus)
+            defaults.set(true, forKey: Key.hideTypingStatus)
+            defaults.set(true, forKey: Key.hideReadReceipts)
+            defaults.set(true, forKey: Key.ghostStories)
+        }
+        return defaults
+    }()
+
+    public static var current: TelewhiteModsSettings {
+        let defaults = self.migratedDefaults
+        let settings = TelewhiteModsSettings(
             // Telewhite: global Ghost Mode is an optional master switch; the granular
             // stealth toggles below are independent and persist on their own keys.
             ghostMode: defaults.bool(forKey: Key.ghostMode),
@@ -230,23 +248,6 @@ public struct TelewhiteModsSettings: Equatable {
             // an explicit choice rather than something the fork does behind the user's back.
             keepTimedMessages: defaults.bool(forKey: Key.keepTimedMessages)
         )
-
-        // Telewhite: the five stealth flags are one switch now, but older builds wrote
-        // them separately, so half-on states exist on real devices. Every engine consumer
-        // gates on `ghostMode || <its own flag>`, so half-on means "partly invisible" —
-        // and a single row cannot honestly display that. Normalise it once, upward: the
-        // user asked to be hidden, so finish hiding them rather than silently exposing
-        // what they had already turned on. Idempotent — after this the branch is dead.
-        let anyStealth = settings.ghostMode || settings.hideOnlineStatus || settings.hideTypingStatus || settings.hideReadReceipts || settings.ghostStories
-        let allStealth = settings.ghostMode && settings.hideOnlineStatus && settings.hideTypingStatus && settings.hideReadReceipts && settings.ghostStories
-        if anyStealth && !allStealth {
-            settings.ghostMode = true
-            settings.hideOnlineStatus = true
-            settings.hideTypingStatus = true
-            settings.hideReadReceipts = true
-            settings.ghostStories = true
-            settings.save()
-        }
 
         return settings
     }
