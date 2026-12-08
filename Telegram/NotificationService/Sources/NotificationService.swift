@@ -797,6 +797,11 @@ private final class NotificationServiceHandler {
             return nil
         }
 
+        // Telewhite: «Журнал уведомлений» — the extension writes into the same journal as the
+        // app (both resolve the same group). Only the shape of the push is recorded, no content.
+        TelewhitePushJournal.configure(directory: appGroupUrl.path)
+        TelewhitePushJournal.log("nse", "──── Пуш получен расширением, группа \(appGroupName); \(TelewhitePushJournal.describePayload(payload))")
+
         let rootPath = rootPathForBasePath(appGroupUrl.path)
 
         TempBox.initializeShared(basePath: rootPath, processType: "notification", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
@@ -870,6 +875,7 @@ private final class NotificationServiceHandler {
 
         guard var encryptedPayload = payload["p"] as? String else {
             Logger.shared.log("NotificationService \(episode)", "Invalid payload 1")
+            TelewhitePushJournal.log("nse", "Нет зашифрованной части p — iOS покажет текст сервера как есть")
             return nil
         }
         encryptedPayload = encryptedPayload.replacingOccurrences(of: "-", with: "+")
@@ -879,6 +885,7 @@ private final class NotificationServiceHandler {
         }
         guard let payloadData = Data(base64Encoded: encryptedPayload) else {
             Logger.shared.log("NotificationService \(episode)", "Invalid payload 2")
+            TelewhitePushJournal.log("nse", "Часть p не раскодирована из base64")
             return nil
         }
 
@@ -931,6 +938,7 @@ private final class NotificationServiceHandler {
 
             guard let strongSelf = self, let recordId = recordId else {
                 Logger.shared.log("NotificationService \(episode)", "Couldn't find a matching decryption key")
+                TelewhitePushJournal.log("nse", "Ни один аккаунт не подошёл к ключу пуша (аккаунтов в базе: \(records.records.count)) — пуш адресован сессии, которой в этих данных нет")
 
                 let content = NotificationContent(isLockedMessage: nil)
                 updateCurrentContent(content)
@@ -953,6 +961,7 @@ private final class NotificationServiceHandler {
                 }
                 guard let stateManager = stateManager else {
                     Logger.shared.log("NotificationService \(episode)", "Didn't receive stateManager")
+                    TelewhitePushJournal.log("nse", "База аккаунта не открылась")
 
                     let content = NotificationContent(isLockedMessage: nil)
                     updateCurrentContent(content)
@@ -993,6 +1002,7 @@ private final class NotificationServiceHandler {
                     }
                     guard let notificationsKey = notificationsKey else {
                         Logger.shared.log("NotificationService \(episode)", "Didn't receive decryption key")
+                        TelewhitePushJournal.log("nse", "В базе аккаунта нет ключа уведомлений")
 
                         let content = NotificationContent(isLockedMessage: nil)
                         updateCurrentContent(content)
@@ -1002,6 +1012,7 @@ private final class NotificationServiceHandler {
                     }
                     guard let decryptedPayload = decryptedNotificationPayload(key: notificationsKey, data: payloadData) else {
                         Logger.shared.log("NotificationService \(episode)", "Couldn't decrypt payload")
+                        TelewhitePushJournal.log("nse", "Ключ аккаунта есть, но пуш им не расшифровался")
 
                         let content = NotificationContent(isLockedMessage: nil)
                         updateCurrentContent(content)
@@ -1011,6 +1022,7 @@ private final class NotificationServiceHandler {
                     }
                     guard let payloadJson = try? JSONSerialization.jsonObject(with: decryptedPayload, options: []) as? [String: Any] else {
                         Logger.shared.log("NotificationService \(episode)", "Couldn't process payload as JSON")
+                        TelewhitePushJournal.log("nse", "Расшифровано, но содержимое не разобралось как JSON")
 
                         let content = NotificationContent(isLockedMessage: nil)
                         updateCurrentContent(content)
@@ -1020,6 +1032,7 @@ private final class NotificationServiceHandler {
                     }
 
                     Logger.shared.log("NotificationService \(episode)", "Decrypted payload: \(payloadJson)")
+                    TelewhitePushJournal.log("nse", "Расшифровано для аккаунта \(TelewhitePushJournal.maskedId(accountPeerId.id._internalGetInt64Value())), тип: \((payloadJson["loc-key"] as? String) ?? "?")")
 
                     var peerId: PeerId?
                     var messageId: MessageId.Id?
@@ -2717,6 +2730,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
                     if let contentHandler = strongSelf.contentHandler {
                         Logger.shared.log("NotificationService \(episode)", "Complete handling notification")
+                        TelewhitePushJournal.log("nse", content.with({ $0 }) != nil ? "Готово: показано подготовленное уведомление" : "Готово: показан исходный пуш сервера")
                         
                         strongSelf.contentHandler = nil
                         
@@ -2746,6 +2760,7 @@ final class NotificationService: UNNotificationServiceExtension {
             self.contentHandler = nil
             
             Logger.shared.log("NotificationService \(self.episode ?? "???")", "Completing due to serviceExtensionTimeWillExpire")
+            TelewhitePushJournal.log("nse", "Время расширения вышло (~30 с) — iOS показала то, что успели подготовить")
             
             if let content = self.content.with({ $0 }) {
                 contentHandler(content.generate())
