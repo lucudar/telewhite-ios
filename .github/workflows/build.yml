@@ -33,7 +33,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Telegram 13.x pins Xcode 27.1 / macOS 27 (versions.json); the macos-26 image only has
+    # Xcode 26.x. GitHub serves Xcode 27 on its own image label (GA since 2026-11-23).
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v4
