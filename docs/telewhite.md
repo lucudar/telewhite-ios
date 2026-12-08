@@ -161,6 +161,22 @@ TelegramStringFormatting → LocalizedPeerData`. Ломало сборку #145,
 шаблоны обновлять не нужно. Если сборка снова падает «без ошибок Swift» — сначала искать в логе
 строки `ERROR:`, а не `error:`.
 
+
+### С 13.5 сборка проверяет обращения к Postbox ещё до Bazel
+
+Upstream переводит модули с Postbox на TelegramEngine, и `Make.py build` перед Bazel запускает
+`build-system/Make/PostboxImportCheck.py` (и `QuickJSImportCheck.py`). Любой новый `.postbox` или
+`import Postbox` в файле вне `submodules/Postbox/AllowedPostboxAccess.txt` /
+`AllowedImporters.txt` роняет шаг «Build release IPA» за секунды, но только после ~3 минут
+подготовки раннера. Так упал первый прогон 13.5 (`48162541021`).
+
+Проверка — чистый Python, на Linux идёт за секунды: `python3 build-system/Make/PostboxImportCheck.py .`
+в корне, ждём `exit 0` перед каждым пушем. Новый код пишем через `context.engine...`. Если
+TelegramEngine нужного не умеет, файл добавляется в список как осознанное исключение: строки
+отсортированы побайтно (`LC_ALL=C sort`), комментарий через `#`. Список проверяется в обе стороны —
+файл, переставший трогать `.postbox`, тоже надо из него убрать. Сейчас там один файл форка:
+`TelewhiteModsController.swift` (живой лимит кэша).
+
 ## Моды: как устроены и почему так
 
 ### «Не терять удалённые» и фоновое обновление
@@ -1172,6 +1188,29 @@ Upstream Telegram-iOS — **13.5** (`release-13.5`), master на **слое 236*
 устаревшие коммиты (`bugfixes`, `push-notification-debug`, `teledark-api-id`,
 `fix/registration-date-ayugram`, `fix/remove-ayugram-stability`, `project-exploration`,
 `v0/bug-fixing-f3c8aca8`); полезное из `v0/you-4382f9a8` перенесено в `fix/stability-2026-12`.
+
+## Сессия 09.12.2026: ядро 13.5 (ветка `update/13.5`)
+
+Владелец решил: сначала ядро 13.5, потом перенос функций с десктопа. Ветка `update/13.5` растёт от
+`fix/stability-2026-12` (PR #5), то есть содержит и все исправления стабильности.
+
+- `e6cfd19f` — merge upstream `release-13.5` (`4334a025`) вторым родителем. Удалённые и
+  перенесённые в 13.5 файлы, которые менял форк: `AccountStateManagementUtils.swift` (сохранение
+  удалённых и предыдущий текст → `State/Sync/StateReplay+Messages.swift`,
+  `State/ServerMessageMerge.swift`, `State/StoredMessageConfirmation.swift`), `CameraDevice.swift`
+  (→ `CameraCaptureMode.swift`), `NavigationButtonComponent.swift` (→ `NavigationBarComponent`),
+  `PeerInfoData.swift`.
+- `2d7131c9` — `build.yml` ветки на `runs-on: xcode-27`. На `macos-26` Xcode 27 нет.
+- Прогон `48162541021` упал до Bazel на проверке Postbox (см. «Грабли»); `d24312e4` — исключение
+  для `TelewhiteModsController.swift`.
+- Прогон `48167266872` — первая настоящая компиляция 13.5 с модами, кэш Bazel холодный (ключ
+  кэша зависит от `versions.json`), поэтому дольше обычного. Сборка идёт с `--continueOnError`:
+  один прогон покажет все сломанные таргеты сразу.
+
+Лог упавшего прогона без токена не скачать. Обход: временная ветка `ci/extract-build-errors` с
+workflow, который читает лог джоба через `GITHUB_TOKEN` и публикует ошибки аннотациями
+(`/repos/<owner>/<repo>/check-runs/<job_id>/annotations` читаются без авторизации). После работы
+ветку удалить.
 
 ## Открытые задачи
 
