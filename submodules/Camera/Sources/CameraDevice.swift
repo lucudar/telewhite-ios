@@ -110,6 +110,31 @@ final class CameraDevice {
                 }
             }
             
+            // Telewhite: virtual cameras can expose only >60fps-capable formats at the
+            // requested size. Retry without that ceiling; actualFPS below still sets the rate.
+            if candidates.isEmpty {
+                photoCandidates.removeAll()
+                var fallbackMaxWidth: Int32 = 0
+                var fallbackMaxHeight: Int32 = 0
+                for format in device.formats {
+                    if format.mediaType != .video || format.value(forKey: "isPhotoFormat") as? Bool == true {
+                        continue
+                    }
+                    let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    if dimensions.width >= fallbackMaxWidth && dimensions.width <= maxDimensions.width && dimensions.height >= fallbackMaxHeight && dimensions.height <= maxDimensions.height {
+                        let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+                        if subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange {
+                            if dimensions.width > fallbackMaxWidth {
+                                candidates.removeAll()
+                            }
+                            fallbackMaxWidth = dimensions.width
+                            fallbackMaxHeight = dimensions.height
+                            candidates.append(format)
+                        }
+                    }
+                }
+            }
+            
             if !candidates.isEmpty {
                 var bestFormat: AVCaptureDevice.Format?
     photoOuter: for format in photoCandidates {

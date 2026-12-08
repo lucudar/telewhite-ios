@@ -488,7 +488,17 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                         |> take(1)
                         |> mapToSignal { data -> Signal<String?, NoError> in
                             if !data.isComplete {
-                                return .single(nil)
+                                // Telewhite: keep the pending UI while the normal audio fetch runs.
+                                let fetchDisposable = messageMediaFileInteractiveFetched(context: context, message: arguments.message, file: file, userInitiated: true).startStrict()
+                                return context.engine.resources.data(id: EngineMediaResource.Id(file.resource.id))
+                                |> filter { $0.isComplete }
+                                |> take(1)
+                                |> map { data -> String? in
+                                    return data.path
+                                }
+                                |> afterDisposed {
+                                    fetchDisposable.dispose()
+                                }
                             }
                             return .single(data.path)
                         }

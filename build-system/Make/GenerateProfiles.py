@@ -7,6 +7,7 @@ import plistlib
 import argparse
 import subprocess
 import base64
+import datetime
 
 from BuildEnvironment import run_executable_with_output, check_run_system
 
@@ -97,6 +98,28 @@ def get_certificate_base64_from_p12(p12_path, p12_password=''):
     return base64.b64encode(cert_der).decode('utf-8')
 
 
+# Telewhite: the template profiles in fake-codesigning keep Apple's original dates, and
+# rules_apple refuses to build once ExpirationDate is in the past ("provisioning profile
+# ExpirationDate (...) is in the past"); every build after 2026-10-30 failed on this. The
+# generated profiles are re-signed with the self-signed certificate anyway (sideload tools
+# replace them on install), so give each copy a fresh validity window from the build time.
+PROFILE_LIFETIME_DAYS = 365
+
+
+def refresh_profile_dates(plist_path, lifetime_days=PROFILE_LIFETIME_DAYS):
+    with open(plist_path, 'rb') as file:
+        plist = plistlib.load(file)
+
+    # Naive datetimes are written as UTC by plistlib.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+    plist['CreationDate'] = now - datetime.timedelta(days=1)
+    plist['ExpirationDate'] = now + datetime.timedelta(days=lifetime_days)
+    plist['TimeToLive'] = lifetime_days
+
+    with open(plist_path, 'wb') as file:
+        plistlib.dump(plist, file, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
 def process_provisioning_profile(source, destination, certificate_data, signing_identity, keychain_name, rewrite_bundle_id=None):
     parsed_plist = run_executable_with_output('security', arguments=['cms', '-D', '-i', source], check_result=True)
 
@@ -111,6 +134,8 @@ def process_provisioning_profile(source, destination, certificate_data, signing_
     parsed_plist_file = tempfile.mktemp()
     with open(parsed_plist_file, 'w+') as file:
         file.write(parsed_plist)
+
+    refresh_profile_dates(parsed_plist_file)
 
     # Remove all existing developer certificates
     while True:
