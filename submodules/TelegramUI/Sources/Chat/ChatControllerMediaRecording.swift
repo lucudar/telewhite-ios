@@ -268,6 +268,14 @@ extension ChatControllerImpl {
             sendImmediately = true
         }
         
+        // Telewhite: release-to-send must stop into a recoverable draft first, just like
+        // the preview send button. Cancelling confirmation then keeps the recording.
+        var telewhiteSendViewOnce: Bool?
+        if telewhiteConfirmMediaRecordingSend(), case let .send(viewOnce) = updatedAction {
+            telewhiteSendViewOnce = viewOnce
+            updatedAction = .preview
+        }
+
         if let audioRecorderValue = self.audioRecorderValue {
             switch action {
             case .pause:
@@ -340,6 +348,8 @@ extension ChatControllerImpl {
                                     
                                     if sendImmediately {
                                         strongSelf.interfaceInteraction?.sendRecordedMedia(false, false)
+                                    } else if let telewhiteSendViewOnce {
+                                        strongSelf.sendMediaRecording(viewOnce: telewhiteSendViewOnce)
                                     }
                                 }
                             }
@@ -451,6 +461,9 @@ extension ChatControllerImpl {
                                     })
                                     strongSelf.recorderFeedback = nil
                                     strongSelf.updateDownButtonVisibility()
+                                    if let telewhiteSendViewOnce {
+                                        strongSelf.sendMediaRecording(viewOnce: telewhiteSendViewOnce)
+                                    }
                                 }
                             }
                         }))
@@ -705,8 +718,8 @@ extension ChatControllerImpl {
 
         // Telewhite: ask before a voice message or a round video actually goes. Recording is a
         // press-and-hold gesture, so letting go in the wrong place has already sent it. Both
-        // kinds pass through here on their way out, which is why the question sits at the top
-        // rather than in each branch below.
+        // kinds, including release-to-send drafts from dismissMediaRecorder, pass through
+        // here before sending.
         if !telewhiteConfirmed, telewhiteConfirmMediaRecordingSend() {
             var isVideo = false
             switch recordedMediaPreview {
