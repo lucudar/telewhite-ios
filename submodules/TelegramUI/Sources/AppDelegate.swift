@@ -590,6 +590,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         // both need it and neither can read BuildConfig.
         telewhiteStoreBuildApiId(apiId)
         
+        // Telewhite: «Журнал уведомлений». The journal lives in the shared data root so the
+        // Notification Service extension appends to the same file. Logged before telegram-data
+        // is created below, so a fresh install (nothing inherited) reads as one.
+        if let appGroupUrl = maybeAppGroupUrl {
+            TelewhitePushJournal.configure(directory: appGroupUrl.path)
+        }
+        TelewhitePushJournal.logLaunch(appGroupName: appGroupName, groupContainerPath: FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)?.path, dataBasePath: maybeAppGroupUrl?.path, apiId: apiId)
+        
         let autolockDeadine: Signal<Int32?, NoError>
         if #available(iOS 10.0, *) {
             autolockDeadine = .single(nil)
@@ -2441,6 +2449,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         // Telewhite Mods > Developer screen on a sideloaded build without Xcode.
         let defaults = UserDefaults.standard
         defaults.set("Registered", forKey: "telewhite.push.status")
+        TelewhitePushJournal.log("app", "APNs выдал токен \(TelewhitePushJournal.tokenTail(deviceToken))")
         defaults.set(hexString(deviceToken), forKey: "telewhite.push.token")
         defaults.set(Date().timeIntervalSince1970 as NSNumber, forKey: "telewhite.push.date")
         self.notificationTokenPromise.set(.single(deviceToken))
@@ -2451,11 +2460,13 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         // Telewhite: persist the failure so it is visible in the Developer screen.
         let defaults = UserDefaults.standard
         defaults.set("Failed: \(error.localizedDescription)", forKey: "telewhite.push.status")
+        TelewhitePushJournal.log("app", "APNs отказал в токене: \(error.localizedDescription)")
         defaults.removeObject(forKey: "telewhite.push.token")
         defaults.set(Date().timeIntervalSince1970 as NSNumber, forKey: "telewhite.push.date")
     }
     
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        TelewhitePushJournal.log("app", "Пуш пришёл в приложение (состояние \(application.applicationState == .active ? "на экране" : "в фоне")); \(TelewhitePushJournal.describePayload(userInfo))")
         let _ = (self.sharedContextPromise.get()
         |> take(1)
         |> deliverOnMainQueue).start(next: { sharedApplicationContext in
@@ -2525,6 +2536,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         if #available(iOS 9.0, *) {
             if case PKPushType.voIP = type {
                 Logger.shared.log("App \(self.episodeId)", "pushRegistry credentials: \(credentials.token as NSData)")
+                TelewhitePushJournal.log("app", "PushKit выдал VoIP-токен \(TelewhitePushJournal.tokenTail(credentials.token))")
                 
                 self.voipTokenPromise.set(.single(credentials.token))
             }
@@ -3567,6 +3579,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         Logger.shared.log("App \(self.episodeId)", "register for notifications: get settings (authorize: \(authorize))")
         notificationCenter.getNotificationSettings(completionHandler: { settings in
             Logger.shared.log("App \(self.episodeId)", "register for notifications: received settings: \(settings.authorizationStatus)")
+            let telewhiteAuthorization: String
+            switch settings.authorizationStatus {
+            case .authorized:
+                telewhiteAuthorization = "разрешены"
+            case .denied:
+                telewhiteAuthorization = "запрещены в настройках iOS"
+            case .notDetermined:
+                telewhiteAuthorization = "ещё не спрашивали"
+            case .provisional:
+                telewhiteAuthorization = "тихие (provisional)"
+            default:
+                telewhiteAuthorization = "код \(settings.authorizationStatus.rawValue)"
+            }
+            TelewhitePushJournal.log("app", "Уведомления: \(telewhiteAuthorization); баннеры: \(settings.alertSetting == .enabled ? "да" : "нет"), экран блокировки: \(settings.lockScreenSetting == .enabled ? "да" : "нет")")
             
             switch (settings.authorizationStatus, authorize) {
                 case (.authorized, _), (.notDetermined, true):
