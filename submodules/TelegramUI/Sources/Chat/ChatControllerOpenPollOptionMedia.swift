@@ -18,6 +18,8 @@ import PresentationDataUtils
 
 extension ChatControllerImpl {
     func openPollMedia(message: EngineMessage, subject: ChatControllerInteraction.PollMediaSubject) -> Void {
+        self.chatDisplayNode.dismissInput()
+        
         let mediaSubject: GalleryMediaSubject
         let media: EngineMedia?
         switch subject {
@@ -186,7 +188,7 @@ extension ChatControllerImpl {
                     guard let self else {
                         return
                     }
-                    self.chatDisplayNode.historyNode.view.superview?.insertSubview(view, aboveSubview: self.chatDisplayNode.historyNode.view)
+                    addChatHistoryTransitionSurfaceView(view, historyView: self.chatDisplayNode.historyNode.view)
                 },
                 openUrl: { [weak self] url in
                     guard let self else {

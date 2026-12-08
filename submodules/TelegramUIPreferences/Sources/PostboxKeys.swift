@@ -9,6 +9,15 @@ private enum ApplicationSpecificPreferencesKeyValues: Int32 {
     case mediaAutoSaveSettings = 20
     case ageVerificationState = 21
     case textProcessingEditingState = 22
+    case walletState = 23
+    case qrStudioLook = 24
+    case qrStudioPeerLook = 25
+    case messageWidgetStorageIndex = 26
+    case dictationLanguageUsage = 27
+    /// Retired: "Always use in this chat" lives on the server now (`AiComposeChatStyle`). Not to be reused.
+    case textProcessingAlwaysUse = 28
+    case messageWidgetBotProfileStorage = 29
+    case messageWidgetBotProfileStorageIndex = 30
 }
 
 public struct ApplicationSpecificPreferencesKeys {
@@ -18,7 +27,29 @@ public struct ApplicationSpecificPreferencesKeys {
     public static let widgetSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.widgetSettings.rawValue)
     public static let mediaAutoSaveSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.mediaAutoSaveSettings.rawValue)
     public static let ageVerificationState: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.ageVerificationState.rawValue)
+    public static let walletState: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.walletState.rawValue)
+    public static let qrStudioLook: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.qrStudioLook.rawValue)
+    /// The messages whose derived data holds a message widget's storage (MessageWidgetStorage), for "Clear cache".
+    public static let messageWidgetStorageIndex: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.messageWidgetStorageIndex.rawValue)
+    public static let dictationLanguageUsage: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.dictationLanguageUsage.rawValue)
+    /// The bots whose profile page stored a widget area (MessageWidgetStorage), for "Clear cache".
+    public static let messageWidgetBotProfileStorageIndex: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.messageWidgetBotProfileStorageIndex.rawValue)
+
+    /// A bot's profile page's widget area (MessageWidgetStorage), per account and bot.
+    public static func messageWidgetBotProfileStorage(botId: EnginePeer.Id) -> EngineDataBuffer {
+        let key = EngineDataBuffer(length: 4 + 8)
+        key.setInt32(0, value: ApplicationSpecificPreferencesKeyValues.messageWidgetBotProfileStorage.rawValue)
+        key.setInt64(4, value: botId.toInt64())
+        return key
+    }
     
+    public static func qrStudioPeerLook(peerId: EnginePeer.Id) -> EngineDataBuffer {
+        let key = EngineDataBuffer(length: 4 + 8)
+        key.setInt32(0, value: ApplicationSpecificPreferencesKeyValues.qrStudioPeerLook.rawValue)
+        key.setInt64(4, value: peerId.toInt64())
+        return key
+    }
+
     public static func textProcessingEditingState(peerId: EnginePeer.Id) -> EngineDataBuffer {
         let key = EngineDataBuffer(length: 4 + 8)
         key.setInt32(0, value: ApplicationSpecificPreferencesKeyValues.textProcessingEditingState.rawValue)
@@ -51,6 +82,9 @@ private enum ApplicationSpecificSharedDataKeyValues: Int32 {
     case mediaDisplaySettings = 20
     case updateSettings = 21
     case chatSettings = 22
+    case newsFeedSettings = 23
+    case companionSettings = 24
+    case speechRecognitionSettings = 25
 }
 
 public struct ApplicationSpecificSharedDataKeys {
@@ -77,6 +111,9 @@ public struct ApplicationSpecificSharedDataKeys {
     public static let mediaDisplaySettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificSharedDataKeyValues.mediaDisplaySettings.rawValue)
     public static let updateSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificSharedDataKeyValues.updateSettings.rawValue)
     public static let chatSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificSharedDataKeyValues.chatSettings.rawValue)
+    public static let newsFeedSettings: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.newsFeedSettings.rawValue)
+    public static let companionSettings: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.companionSettings.rawValue)
+    public static let speechRecognitionSettings: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.speechRecognitionSettings.rawValue)
 }
 
 private enum ApplicationSpecificItemCacheCollectionIdValues: Int8 {
@@ -93,6 +130,7 @@ private enum ApplicationSpecificItemCacheCollectionIdValues: Int8 {
     case mediaEditorState = 12
     case shareWithPeersState = 13
     case webAppPermissionsState = 14
+    case richTextArticleDrafts = 15
 }
 
 public struct ApplicationSpecificItemCacheCollectionId {
@@ -108,6 +146,7 @@ public struct ApplicationSpecificItemCacheCollectionId {
     public static let mediaEditorState = applicationSpecificItemCacheCollectionId(ApplicationSpecificItemCacheCollectionIdValues.mediaEditorState.rawValue)
     public static let shareWithPeersState = applicationSpecificItemCacheCollectionId(ApplicationSpecificItemCacheCollectionIdValues.shareWithPeersState.rawValue)
     public static let webAppPermissionsState = applicationSpecificItemCacheCollectionId(ApplicationSpecificItemCacheCollectionIdValues.webAppPermissionsState.rawValue)
+    public static let richTextArticleDrafts = applicationSpecificItemCacheCollectionId(ApplicationSpecificItemCacheCollectionIdValues.richTextArticleDrafts.rawValue)
 }
 
 private enum ApplicationSpecificOrderedItemListCollectionIdValues: Int32 {

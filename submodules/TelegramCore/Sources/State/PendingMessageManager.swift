@@ -1,9 +1,8 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
-
 
 public struct PendingMessageStatus: Equatable {
     public struct Progress: Equatable {
@@ -88,10 +87,27 @@ public enum PendingMessageFailureReason {
     case voiceMessagesForbidden
     case sendingTooFast
     case nonPremiumMessagesForbidden
+    case starsBalanceTooLow
 }
 
-func sendMessageReasonForError(_ error: String) -> PendingMessageFailureReason? {
-    if error.hasPrefix("PEER_FLOOD") {
+extension AccountStateManager {
+    /// Takes a sent paid message's price off the cached Stars balance. The server does not push
+    /// `updateStarsBalance` to the session that sent the message, so without this the balance stays
+    /// stale and the next send is not offered a top-up, in a private chat as well as a channel.
+    func subtractPaidMessageStars(attributes: [MessageAttribute]) {
+        for attribute in attributes {
+            if let attribute = attribute as? PaidStarsMessageAttribute {
+                self.starsContext?.add(balance: StarsAmount(value: -attribute.stars.value, nanos: (attribute.stars.value == 0 && attribute.stars.nanos != 0 ? -1 : 1) * attribute.stars.nanos))
+                break
+            }
+        }
+    }
+}
+
+public func sendMessageReasonForError(_ error: String) -> PendingMessageFailureReason? {
+    if error.hasPrefix("BALANCE_TOO_LOW") {
+        return .starsBalanceTooLow
+    } else if error.hasPrefix("PEER_FLOOD") {
         return .flood
     } else if error.hasPrefix("SENDING_TOO_FAST") {
         return .sendingTooFast
@@ -126,7 +142,7 @@ public struct PeerPendingMessageDelivered {
 
 private final class PeerPendingMessagesSummaryContext {
     var messageDeliveredSubscribers = Bag<([PeerPendingMessageDelivered]) -> Void>()
-    var messageFailedSubscribers = Bag<(MessageId.Namespace, PendingMessageFailureReason) -> Void>()
+    var messageFailedSubscribers = Bag<(MessageId.Namespace, String) -> Void>()
     var newTopicEvents = Bag<(PendingMessageManager.NewTopicEvent) -> Void>()
     
     var isEmpty: Bool {
@@ -176,7 +192,7 @@ private func shouldPassFetchProgressForMessage(_ message: Message) -> Bool {
     return false
 }
 
-private func failMessages(postbox: Postbox, ids: [MessageId]) -> Signal<Void, NoError> {
+private func failMessages(postbox: Postbox, ids: [MessageId], errorCode: String = "internal") -> Signal<Void, NoError> {
     let modify = postbox.transaction { transaction -> Void in
         for id in ids {
             transaction.updateMessage(id, update: { currentMessage in
@@ -184,7 +200,13 @@ private func failMessages(postbox: Postbox, ids: [MessageId]) -> Signal<Void, No
                 if let forwardInfo = currentMessage.forwardInfo {
                     storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
                 }
-                return .update(StoreMessage(id: id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: [.Failed], tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
+                let attributes: [MessageAttribute] = currentMessage.attributes.map { attribute in
+                    if let info = attribute as? OutgoingMessageInfoAttribute {
+                        return info.withSendErrorCode(errorCode)
+                    }
+                    return attribute
+                }
+                return .update(StoreMessage(id: id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: [.Failed], tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
             })
         }
     }
@@ -209,6 +231,11 @@ final class PendingMessageRequestDependencyTag: NetworkRequestDependencyTag {
 
 private final class CorrelationIdToSentMessageId {
     var mapping: [Int64: MessageId] = [:]
+}
+
+private struct PendingForwardBatchKey: Hashable {
+    let destination: PeerIdAndNamespace
+    let fromEphemeral: Bool
 }
 
 public final class PendingMessageManager {
@@ -413,7 +440,7 @@ public final class PendingMessageManager {
     func updatePendingMessageIds(_ messageIds: Set<MessageId>) {
         Logger.shared.log("PendingMessageManager", "update on postboxQueue: \(messageIds)")
 
-        self.queue.async {
+        self.queue.async { [self] in
             Logger.shared.log("PendingMessageManager", "update: \(messageIds)")
             
             let addedMessageIds = messageIds.subtracting(self.pendingMessageIds)
@@ -651,7 +678,7 @@ public final class PendingMessageManager {
                 }
                 
                 var messagesToUpload: [(PendingMessageContext, Message, PendingMessageUploadedContentType, Signal<PendingMessageUploadedContentResult, PendingMessageUploadError>)] = []
-                var messagesToForward: [PeerIdAndNamespace: [(PendingMessageContext, Message, ForwardSourceInfoAttribute)]] = [:]
+                var messagesToForward: [PendingForwardBatchKey: [(PendingMessageContext, Message, ForwardSourceInfoAttribute)]] = [:]
                 
                 Logger.shared.log("PendingMessageManager", "beginSendingMessages messageContexts.count: \(strongSelf.messageContexts.count)")
                 
@@ -774,11 +801,14 @@ public final class PendingMessageManager {
                                 switch content.content {
                                 case let .forward(forwardInfo):
                                     isForward = true
-                                    let peerIdAndNamespace = PeerIdAndNamespace(peerId: message.id.peerId, namespace: message.id.namespace)
-                                    if messagesToForward[peerIdAndNamespace] == nil {
-                                        messagesToForward[peerIdAndNamespace] = []
+                                    let batchKey = PendingForwardBatchKey(
+                                        destination: PeerIdAndNamespace(peerId: message.id.peerId, namespace: message.id.namespace),
+                                        fromEphemeral: Namespaces.Message.allEphemeral.contains(forwardInfo.messageId.namespace)
+                                    )
+                                    if messagesToForward[batchKey] == nil {
+                                        messagesToForward[batchKey] = []
                                     }
-                                    messagesToForward[peerIdAndNamespace]!.append((messageContext, message, forwardInfo))
+                                    messagesToForward[batchKey]!.append((messageContext, message, forwardInfo))
                                 default:
                                     break
                                 }
@@ -1048,6 +1078,24 @@ public final class PendingMessageManager {
         }))
     }
     
+    private func notifyMessageFailure(ids: [MessageId], code: String) {
+        if let reason = sendMessageReasonForError(code) {
+            for id in ids {
+                if let context = self.messageContexts[id] {
+                    context.error = reason
+                    for subscriber in context.statusSubscribers.copyItems() {
+                        subscriber(context.status, context.error)
+                    }
+                }
+            }
+        }
+        if let id = ids.first, let context = self.peerSummaryContexts[id.peerId] {
+            for subscriber in context.messageFailedSubscribers.copyItems() {
+                subscriber(id.namespace, code)
+            }
+        }
+    }
+
     private func beginUploadingMessage(messageContext: PendingMessageContext, id: MessageId, threadId: Int64?, groupId: Int64?, uploadSignal: Signal<PendingMessageUploadedContentResult, PendingMessageUploadError>) {
         messageContext.state = .uploading(groupId: groupId)
         
@@ -1070,22 +1118,14 @@ public final class PendingMessageManager {
         messageContext.uploadDisposable.set((uploadSignal
         |> deliverOn(queue)
         |> `catch` { [weak self] _ -> Signal<PendingMessageUploadedContentResult, NoError> in
-            if let strongSelf = self {
-                let modify = strongSelf.postbox.transaction { transaction -> Void in
-                    transaction.updateMessage(id, update: { currentMessage in
-                        var storeForwardInfo: StoreMessageForwardInfo?
-                        if let forwardInfo = currentMessage.forwardInfo {
-                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
-                        }
-                        return .update(StoreMessage(id: id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: [.Failed], tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
-                    })
-                }
-                return modify
-                |> mapToSignal { _ in
-                    return .complete()
-                }
+            guard let self else {
+                return .complete()
             }
-            return .complete()
+            self.notifyMessageFailure(ids: [id], code: "internal")
+            return failMessages(postbox: self.postbox, ids: [id])
+            |> mapToSignal { _ in
+                return .complete()
+            }
         }
         |> deliverOn(queue)).start(next: { [weak self] next in
             if let strongSelf = self {
@@ -1226,7 +1266,7 @@ public final class PendingMessageManager {
                 for attribute in messages[0].0.attributes {
                     if let replyAttribute = attribute as? ReplyMessageAttribute {
                         replyMessageId = replyAttribute.messageId.id
-                        if peerId != replyAttribute.messageId.peerId {
+                        if outgoingReplyRequiresExplicitPeer(destinationPeer: peer, destinationThreadId: messages[0].0.threadId, replyMessageId: replyAttribute.messageId, replyThreadId: transaction.getMessage(replyAttribute.messageId)?.threadId ?? replyAttribute.threadMessageId.flatMap { Int64($0.id) }) {
                             replyPeerId = replyAttribute.messageId.peerId
                         }
                         if replyAttribute.isQuote {
@@ -1280,7 +1320,7 @@ public final class PendingMessageManager {
                     if messages.contains(where: { $0.0.groupingKey != nil }) {
                         flags |= (1 << 8)
                     }
-                    if hideSendersNames {
+                    if hideSendersNames && !messages.contains(where: { $0.0.media.contains(where: { $0 is TelegramMediaWidget }) }) {
                         flags |= (1 << 11)
                     }
                     if hideCaptions {
@@ -1356,8 +1396,16 @@ public final class PendingMessageManager {
                         flags |= 1 << 23
                     }
                     
+                    let forwardSourceKinds = Set(forwardIds.map { Namespaces.Message.allEphemeral.contains($0.0.namespace) })
+                    if forwardSourceKinds.first == true {
+                        flags |= 1 << 25
+                    }
+
                     let forwardPeerIds = Set(forwardIds.map { $0.0.peerId })
-                    if forwardPeerIds.count != 1 {
+                    if forwardSourceKinds.count != 1 {
+                        assertionFailure()
+                        sendMessageRequest = .fail(MTRpcError(errorCode: 400, errorDescription: "Invalid mixed forward source kinds"))
+                    } else if forwardPeerIds.count != 1 {
                         assertionFailure()
                         sendMessageRequest = .fail(MTRpcError(errorCode: 400, errorDescription: "Invalid forward peer ids"))
                     } else if let inputSourcePeerId = forwardPeerIds.first, let inputSourcePeer = transaction.getPeer(inputSourcePeerId).flatMap(apiInputPeer) {
@@ -1451,33 +1499,8 @@ public final class PendingMessageManager {
                             replyFlags |= 1 << 1
                         }
                         
-                        var quoteText: String?
-                        var quoteEntities: [Api.MessageEntity]?
-                        var quoteOffset: Int32?
-                        if let replyQuote = replyQuote {
-                            replyFlags |= 1 << 2
-                            quoteText = replyQuote.text
-                            quoteOffset = replyQuote.offset.flatMap { Int32.init(clamping: $0) }
-                            
-                            if !replyQuote.entities.isEmpty {
-                                replyFlags |= 1 << 3
-                                var associatedPeers = SimpleDictionary<PeerId, Peer>()
-                                for entity in replyQuote.entities {
-                                    for associatedPeerId in entity.associatedPeerIds {
-                                        if associatedPeers[associatedPeerId] == nil {
-                                            if let associatedPeer = transaction.getPeer(associatedPeerId) {
-                                                associatedPeers[associatedPeerId] = associatedPeer
-                                            }
-                                        }
-                                    }
-                                }
-                                quoteEntities = apiEntitiesFromMessageTextEntities(replyQuote.entities, associatedPeers: associatedPeers)
-                            }
-                            
-                            if quoteOffset != nil {
-                                replyFlags |= 1 << 4
-                            }
-                        }
+                        let quoteFields = apiReplyQuoteFields(replyQuote, peer: { transaction.getPeer($0) })
+                        replyFlags |= quoteFields.flags
                         
                         if let _ = replyTodoItemId {
                             replyFlags |= 1 << 6
@@ -1486,7 +1509,7 @@ public final class PendingMessageManager {
                             replyFlags |= 1 << 7
                         }
                         
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteText, quoteEntities: quoteEntities, quoteOffset: quoteOffset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteFields.text, quoteEntities: quoteFields.entities, quoteOffset: quoteFields.offset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: quoteFields.rich))
                     } else if let replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -1521,8 +1544,7 @@ public final class PendingMessageManager {
                 }
                 
                 return sendMessageRequest
-                // Telewhite: see the single-message path — hide presence from the moment
-                // the album request is issued, not when it completes.
+                // Telewhite: hide presence as the request starts, not after its round trip.
                 |> beforeStarted {
                     TelewhitePresenceGuard.assertOffline(network: network)
                 }
@@ -1601,24 +1623,10 @@ public final class PendingMessageManager {
                                         return .complete()
                                     }
                                 }
-                            } else if let failureReason = sendMessageReasonForError(error.errorDescription), let message = messages.first?.0 {
-                                for (message, _) in messages {
-                                    if let context = strongSelf.messageContexts[message.id] {
-                                        context.error = failureReason
-                                        for f in context.statusSubscribers.copyItems() {
-                                            f(context.status, context.error)
-                                        }
-                                    }
-                                }
-                                
-                                if let context = strongSelf.peerSummaryContexts[message.id.peerId] {
-                                    for subscriber in context.messageFailedSubscribers.copyItems() {
-                                        subscriber(message.id.namespace, failureReason)
-                                    }
-                                }
                             }
+                            strongSelf.notifyMessageFailure(ids: messages.map { $0.0.id }, code: errorText)
                         }
-                        return failMessages(postbox: postbox, ids: group.map { $0.0 })
+                        return failMessages(postbox: postbox, ids: group.map { $0.0 }, errorCode: error.errorDescription)
                     } |> runOn(queue)
                 }
             } else {
@@ -1762,7 +1770,7 @@ public final class PendingMessageManager {
                 for attribute in message.attributes {
                     if let replyAttribute = attribute as? ReplyMessageAttribute {
                         replyMessageId = replyAttribute.messageId.id
-                        if peer.id != replyAttribute.messageId.peerId {
+                        if outgoingReplyRequiresExplicitPeer(destinationPeer: peer, destinationThreadId: message.threadId, replyMessageId: replyAttribute.messageId, replyThreadId: transaction.getMessage(replyAttribute.messageId)?.threadId ?? replyAttribute.threadMessageId.flatMap { Int64($0.id) }) {
                             replyPeerId = replyAttribute.messageId.peerId
                         }
                         if replyAttribute.isQuote {
@@ -1813,7 +1821,7 @@ public final class PendingMessageManager {
                     } else if let attribute = attribute as? SuggestedPostMessageAttribute {
                         suggestedPost = attribute.apiSuggestedPost(fixMinTime: Int32(Date().timeIntervalSince1970 + 10))
                     } else if let attribute = attribute as? RichTextMessageAttribute {
-                        apiRichMessage = attribute.apiInputRichMessage()
+                        apiRichMessage = attribute.apiInputRichMessage(users: apiInputRichMessageUsers(attribute.instantPage, peer: { message.peers[$0] }))
                         flags |= Int32(1 << 23)
                     }
                 }
@@ -1868,33 +1876,8 @@ public final class PendingMessageManager {
                                 replyFlags |= 1 << 1
                             }
                             
-                            var quoteText: String?
-                            var quoteEntities: [Api.MessageEntity]?
-                            var quoteOffset: Int32?
-                            if let replyQuote = replyQuote {
-                                replyFlags |= 1 << 2
-                                quoteText = replyQuote.text
-                                quoteOffset = replyQuote.offset.flatMap { Int32.init(clamping: $0) }
-                                
-                                if !replyQuote.entities.isEmpty {
-                                    replyFlags |= 1 << 3
-                                    var associatedPeers = SimpleDictionary<PeerId, Peer>()
-                                    for entity in replyQuote.entities {
-                                        for associatedPeerId in entity.associatedPeerIds {
-                                            if associatedPeers[associatedPeerId] == nil {
-                                                if let associatedPeer = transaction.getPeer(associatedPeerId) {
-                                                    associatedPeers[associatedPeerId] = associatedPeer
-                                                }
-                                            }
-                                        }
-                                    }
-                                    quoteEntities = apiEntitiesFromMessageTextEntities(replyQuote.entities, associatedPeers: associatedPeers)
-                                }
-                                
-                                if quoteOffset != nil {
-                                    replyFlags |= 1 << 4
-                                }
-                            }
+                            let quoteFields = apiReplyQuoteFields(replyQuote, peer: { transaction.getPeer($0) })
+                            replyFlags |= quoteFields.flags
                             
                             if let _ = replyTodoItemId {
                                 replyFlags |= 1 << 6
@@ -1902,7 +1885,7 @@ public final class PendingMessageManager {
                             if let _ = replyPollOption {
                                 replyFlags |= 1 << 7
                             }
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteText, quoteEntities: quoteEntities, quoteOffset: quoteOffset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteFields.text, quoteEntities: quoteFields.entities, quoteOffset: quoteFields.offset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: quoteFields.rich))
                         } else if let replyToStoryId = replyToStoryId {
                             if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                                 flags |= 1 << 0
@@ -1969,33 +1952,8 @@ public final class PendingMessageManager {
                                 replyFlags |= 1 << 1
                             }
                             
-                            var quoteText: String?
-                            var quoteEntities: [Api.MessageEntity]?
-                            var quoteOffset: Int32?
-                            if let replyQuote = replyQuote {
-                                replyFlags |= 1 << 2
-                                quoteText = replyQuote.text
-                                
-                                quoteOffset = replyQuote.offset.flatMap { Int32.init(clamping: $0) }
-                                if quoteOffset != nil {
-                                    replyFlags |= 1 << 4
-                                }
-                                
-                                if !replyQuote.entities.isEmpty {
-                                    replyFlags |= 1 << 3
-                                    var associatedPeers = SimpleDictionary<PeerId, Peer>()
-                                    for entity in replyQuote.entities {
-                                        for associatedPeerId in entity.associatedPeerIds {
-                                            if associatedPeers[associatedPeerId] == nil {
-                                                if let associatedPeer = transaction.getPeer(associatedPeerId) {
-                                                    associatedPeers[associatedPeerId] = associatedPeer
-                                                }
-                                            }
-                                        }
-                                    }
-                                    quoteEntities = apiEntitiesFromMessageTextEntities(replyQuote.entities, associatedPeers: associatedPeers)
-                                }
-                            }
+                            let quoteFields = apiReplyQuoteFields(replyQuote, peer: { transaction.getPeer($0) })
+                            replyFlags |= quoteFields.flags
 
                             if let _ = replyTodoItemId {
                                 replyFlags |= 1 << 6
@@ -2003,7 +1961,7 @@ public final class PendingMessageManager {
                             if let _ = replyPollOption {
                                 replyFlags |= 1 << 7
                             }
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteText, quoteEntities: quoteEntities, quoteOffset: quoteOffset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: replyToPeerId, quoteText: quoteFields.text, quoteEntities: quoteFields.entities, quoteOffset: quoteFields.offset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: quoteFields.rich))
                         } else if let replyToStoryId = replyToStoryId {
                             if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                                 flags |= 1 << 0
@@ -2089,6 +2047,10 @@ public final class PendingMessageManager {
                         if suggestedPost != nil {
                             flags |= 1 << 23
                         }
+
+                        if Namespaces.Message.allEphemeral.contains(sourceInfo.messageId.namespace) {
+                            flags |= 1 << 25
+                        }
                     
                         if let forwardSourceInfoAttribute = forwardSourceInfoAttribute, let sourcePeer = transaction.getPeer(forwardSourceInfoAttribute.messageId.peerId), let sourceInputPeer = apiInputPeer(sourcePeer) {
                             sendMessageRequest = network.request(Api.functions.messages.forwardMessages(flags: flags, fromPeer: sourceInputPeer, id: [sourceInfo.messageId.id], randomId: [uniqueId], toPeer: inputPeer, topMsgId: topMsgId, replyTo: replyTo, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: quickReplyShortcut, effect: nil, videoTimestamp: videoTimestamp, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost), tag: dependencyTag)
@@ -2120,33 +2082,8 @@ public final class PendingMessageManager {
                                 replyFlags |= 1 << 1
                             }
                             
-                            var quoteText: String?
-                            var quoteEntities: [Api.MessageEntity]?
-                            var quoteOffset: Int32?
-                            if let replyQuote = replyQuote {
-                                replyFlags |= 1 << 2
-                                quoteText = replyQuote.text
-                                
-                                quoteOffset = replyQuote.offset.flatMap { Int32.init(clamping: $0) }
-                                if quoteOffset != nil {
-                                    replyFlags |= 1 << 4
-                                }
-                                
-                                if !replyQuote.entities.isEmpty {
-                                    replyFlags |= 1 << 3
-                                    var associatedPeers = SimpleDictionary<PeerId, Peer>()
-                                    for entity in replyQuote.entities {
-                                        for associatedPeerId in entity.associatedPeerIds {
-                                            if associatedPeers[associatedPeerId] == nil {
-                                                if let associatedPeer = transaction.getPeer(associatedPeerId) {
-                                                    associatedPeers[associatedPeerId] = associatedPeer
-                                                }
-                                            }
-                                        }
-                                    }
-                                    quoteEntities = apiEntitiesFromMessageTextEntities(replyQuote.entities, associatedPeers: associatedPeers)
-                                }
-                            }
+                            let quoteFields = apiReplyQuoteFields(replyQuote, peer: { transaction.getPeer($0) })
+                            replyFlags |= quoteFields.flags
 
                             if let _ = replyTodoItemId {
                                 replyFlags |= 1 << 6
@@ -2154,7 +2091,7 @@ public final class PendingMessageManager {
                             if let _ = replyPollOption {
                                 replyFlags |= 1 << 7
                             }
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: message.threadId.flatMap(Int32.init(clamping:)), replyToPeerId: replyToPeerId, quoteText: quoteText, quoteEntities: quoteEntities, quoteOffset: quoteOffset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: message.threadId.flatMap(Int32.init(clamping:)), replyToPeerId: replyToPeerId, quoteText: quoteFields.text, quoteEntities: quoteFields.entities, quoteOffset: quoteFields.offset, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: quoteFields.rich))
                         } else if let replyToStoryId = replyToStoryId {
                             if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                                 flags |= 1 << 0
@@ -2186,18 +2123,18 @@ public final class PendingMessageManager {
                     
                         if let replyMessageId = replyMessageId {
                             let replyFlags: Int32 = 0
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                         } else if let replyToStoryId = replyToStoryId {
                             if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                                 flags |= 1 << 0
                                 replyTo = .inputReplyToStory(.init(peer: inputPeer, storyId: replyToStoryId.id))
                             } else {
                                 let replyFlags: Int32 = 0
-                                replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil))
+                                replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil, quoteRich: nil))
                             }
                         } else {
                             let replyFlags: Int32 = 0
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil, quoteRich: nil))
                         }
                     
                         sendMessageRequest = network.request(Api.functions.messages.sendScreenshotNotification(peer: inputPeer, replyTo: replyTo, randomId: uniqueId))
@@ -2208,8 +2145,7 @@ public final class PendingMessageManager {
                 }
                 
                 return sendMessageRequest
-                // Telewhite: start hiding presence as the request goes out. Waiting for
-                // the reply left the account online for the whole round trip.
+                // Telewhite: hide presence as the request starts, not after its round trip.
                 |> beforeStarted {
                     TelewhitePresenceGuard.assertOffline(network: network)
                 }
@@ -2262,43 +2198,15 @@ public final class PendingMessageManager {
                                 strongSelf.beginSendingMessages([messageId])
                             })
                             return
-                        } else if let failureReason = sendMessageReasonForError(error.errorDescription) {
-                            if let context = strongSelf.messageContexts[message.id] {
-                                context.error = failureReason
-                                for f in context.statusSubscribers.copyItems() {
-                                    f(context.status, context.error)
-                                }
-                            }
-                            
-                            if let context = strongSelf.peerSummaryContexts[message.id.peerId] {
-                                for subscriber in context.messageFailedSubscribers.copyItems() {
-                                    subscriber(message.id.namespace, failureReason)
-                                }
-                            }
                         }
-                        let _ = (postbox.transaction { transaction -> Void in
-                            transaction.updateMessage(message.id, update: { currentMessage in
-                                var storeForwardInfo: StoreMessageForwardInfo?
-                                if let forwardInfo = currentMessage.forwardInfo {
-                                    storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
-                                }
-                                return .update(StoreMessage(id: message.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: [.Failed], tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
-                            })
-                        }).start()
+                        strongSelf.notifyMessageFailure(ids: [messageId], code: error.errorDescription)
+                        let _ = failMessages(postbox: postbox, ids: [messageId], errorCode: error.errorDescription).start()
                     }
                     
                     return .complete()
                 }
             } else {
-                return postbox.transaction { transaction -> Void in
-                    transaction.updateMessage(message.id, update: { currentMessage in
-                        var storeForwardInfo: StoreMessageForwardInfo?
-                        if let forwardInfo = currentMessage.forwardInfo {
-                            storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
-                        }
-                        return .update(StoreMessage(id: message.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: [.Failed], tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
-                    })
-                }
+                return failMessages(postbox: postbox, ids: [messageId])
             }
         } |> switchToLatest
     }
@@ -2329,19 +2237,10 @@ public final class PendingMessageManager {
         }
     }
     
-    
     private func applySentMessage(postbox: Postbox, stateManager: AccountStateManager, message: Message, content: PendingMessageUploadedContentAndReuploadInfo, result: Api.Updates) -> Signal<Void, NoError> {
-        // Telewhite: the burst normally started at request-issue time; extend it here so
-        // it also outlasts the server's reply.
+        // Telewhite: extend the offline burst past the server reply.
         TelewhitePresenceGuard.assertOffline(network: self.network)
-        if let _ = message.peers[message.id.peerId] as? TelegramChannel {
-            for attribute in message.attributes {
-                if let attribute = attribute as? PaidStarsMessageAttribute {
-                    stateManager.starsContext?.add(balance: StarsAmount(value: -attribute.stars.value, nanos: (attribute.stars.value == 0 && attribute.stars.nanos != 0 ? -1 : 1) * attribute.stars.nanos))
-                    break
-                }
-            }
-        }
+        stateManager.subtractPaidMessageStars(attributes: message.attributes)
         
         var apiMessage: Api.Message?
         for resultMessage in result.messages {
@@ -2398,19 +2297,14 @@ public final class PendingMessageManager {
     }
     
     private func applySentGroupMessages(postbox: Postbox, stateManager: AccountStateManager, messages: [Message], result: Api.Updates) -> Signal<Void, NoError> {
-        // Telewhite: extend the burst past the server's reply (see the single-message path).
+        // Telewhite: extend the offline burst past the server reply.
         TelewhitePresenceGuard.assertOffline(network: self.network)
         var namespace = Namespaces.Message.Cloud
+        // The price is per message: the request allowed `stars * messages.count`.
+        for message in messages {
+            stateManager.subtractPaidMessageStars(attributes: message.attributes)
+        }
         if let message = messages.first {
-            if let channel = message.peers[message.id.peerId] as? TelegramChannel, channel.isMonoForum {
-                for attribute in message.attributes {
-                    if let attribute = attribute as? PaidStarsMessageAttribute {
-                        stateManager.starsContext?.add(balance: StarsAmount(value: -attribute.stars.value, nanos: (attribute.stars.value == 0 && attribute.stars.nanos != 0 ? -1 : 1) * attribute.stars.nanos))
-                        break
-                    }
-                }
-            }
-            
             if message.id.namespace == Namespaces.Message.QuickReplyLocal {
                 namespace = Namespaces.Message.QuickReplyCloud
             } else if let apiMessage = result.messages.first, message.scheduleTime != nil && message.scheduleTime == apiMessage.timestamp {
@@ -2482,6 +2376,16 @@ public final class PendingMessageManager {
     }
     
     public func failedMessageEvents(peerId: PeerId, isScheduled: Bool) -> Signal<PendingMessageFailureReason, NoError> {
+        return self.failedMessageErrorEvents(peerId: peerId, isScheduled: isScheduled)
+        |> mapToSignal { code -> Signal<PendingMessageFailureReason, NoError> in
+            if let reason = sendMessageReasonForError(code) {
+                return .single(reason)
+            }
+            return .complete()
+        }
+    }
+
+    public func failedMessageErrorEvents(peerId: PeerId, isScheduled: Bool) -> Signal<String, NoError> {
         return Signal { subscriber in
             let disposable = MetaDisposable()
             
@@ -2494,15 +2398,9 @@ public final class PendingMessageManager {
                     self.peerSummaryContexts[peerId] = summaryContext
                 }
                 
-                let index = summaryContext.messageFailedSubscribers.add({ namespace, reason in
-                    if isScheduled {
-                        if Namespaces.Message.allScheduled.contains(namespace) {
-                            subscriber.putNext(reason)
-                        }
-                    } else {
-                        if !Namespaces.Message.allScheduled.contains(namespace) {
-                            subscriber.putNext(reason)
-                        }
+                let index = summaryContext.messageFailedSubscribers.add({ namespace, code in
+                    if Namespaces.Message.allScheduled.contains(namespace) == isScheduled {
+                        subscriber.putNext(code)
                     }
                 })
                 

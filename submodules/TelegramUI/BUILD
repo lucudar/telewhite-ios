@@ -1,11 +1,5 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
-load(
-    "@build_configuration//:variables.bzl",
-    "telegram_bundle_id",
-)
-
-
 filegroup(
     name = "TelegramUIResources",
     srcs = glob([
@@ -15,9 +9,48 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The level badges' SVGs alone (they are also in TelegramUIResources), for PeerInfoRatingComponent's tests.
+filegroup(
+    name = "ProfileLevelResources",
+    srcs = glob(["Resources/ProfileLevel/*.svg"]),
+    visibility = ["//visibility:public"],
+)
+
+# The formula font alone (it is also in TelegramUIResources), for InstantPageUI's tests, which typeset with it.
+filegroup(
+    name = "MathFontResources",
+    srcs = [
+        "Resources/Fonts/latinmodern-math.otf",
+        "Resources/Fonts/latinmodern-math.plist",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The static glass assets alone (they are also in TelegramUIResources), for hosts that need only them.
+filegroup(
+    name = "StaticGlassResources",
+    srcs = glob(["Resources/StaticGlass/*.bin"]),
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "TelegramUIAssets",
     srcs = glob(["Images.xcassets/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Sources the composer flat-rebuild guard test scans. A Bazel-sandboxed XCTest only sees what is
+# declared, so these are wired as `data` on ChatRichTextEditorComposerTestsLib. See
+# ChatRichTextEditorComposer/Tests/ComposerFlatRebuildGuardTests.swift.
+filegroup(
+    name = "composer_state_writer_sources",
+    srcs = [
+        "Sources/CommandChatInputContextPanelNode.swift",
+        "Sources/CommandMenuChatInputContextPanelNode.swift",
+        "Sources/EmojisChatInputContextPanelNode.swift",
+        "Sources/HashtagChatInputContextPanelNode.swift",
+        "Sources/MentionChatInputContextPanelNode.swift",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -27,17 +60,6 @@ filegroup(
 #        "Telegram-iOS/Icons.xcassets/**/*",
 #    ], exclude = ["Telegram-iOS/Icons.xcassets/**/.*"]),
 #)
-
-internal_bundle_ids = [
-    "org.telegram.Telegram-iOS",
-]
-
-available_appcenter_targets = [
-    "@appcenter_sdk//:AppCenter",
-    "@appcenter_sdk//:AppCenterCrashes",
-]
-
-appcenter_targets = available_appcenter_targets if telegram_bundle_id in internal_bundle_ids else []
 
 swift_library(
     name = "TelegramUI",
@@ -53,7 +75,19 @@ swift_library(
         ],
         "//conditions:default": [],
     }),
+    # DEBUG builds only: widget-sandbox's conformance set and the client's game examples, for Debug Settings' widget insertion
+    # (DebugSettingsUI/Sources/WidgetDebugPosts.swift reads them from this framework's bundle).
+    data = select({
+        "//third-party/widget-sandbox:debug_build": [
+            "//third-party/widget-sandbox:WidgetConformanceBundle",
+            "//submodules/TelegramUI/Components/MessageWidget/Fixtures:WidgetGamesBundle",
+            # The renderer stress kit, for Debug Settings' "Run widget stress kit" (widget-sandbox v0.3.0).
+            "//third-party/widget-sandbox:WidgetStressBundle",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
+        "//submodules/CrashReporting:CrashReporting",
         "//third-party/recaptcha:RecaptchaEnterprise",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/SSignalKit/SSignalKit:SSignalKit",
@@ -61,6 +95,7 @@ swift_library(
         "//submodules/Display:Display",
         "//submodules/Postbox:Postbox",
         "//submodules/TelegramCore:TelegramCore",
+        "//submodules/WebProxyTransport:WebProxyTransport",
         "//submodules/MtProtoKit:MtProtoKit",
         "//submodules/TelegramPresentationData:TelegramPresentationData",
         "//submodules/AccountContext:AccountContext",
@@ -73,12 +108,13 @@ swift_library(
         "//submodules/TelegramCallsUI:TelegramCallsUI",
         "//submodules/TelegramUIPreferences:TelegramUIPreferences",
         "//submodules/MediaPlayer:UniversalMediaPlayer",
+        "//submodules/AudioFeatureExtraction",
         "//submodules/TelegramVoip:TelegramVoip",
         "//submodules/DeviceAccess:DeviceAccess",
         "//submodules/Utils/DeviceModel",
         "//submodules/BuildConfig:BuildConfig",
         "//submodules/BuildConfigExtra:BuildConfigExtra",
-        "//submodules/rlottie:RLottieBinding",
+        "//submodules/LottieBinding:LottieBinding",
         "//submodules/TelegramUpdateUI:TelegramUpdateUI",
         "//submodules/MergeLists:MergeLists",
         "//submodules/ActivityIndicator:ActivityIndicator",
@@ -126,6 +162,7 @@ swift_library(
         "//submodules/DirectionalPanGesture:DirectionalPanGesture",
         "//submodules/UndoUI:UndoUI",
         "//submodules/PhotoResources:PhotoResources",
+        "//submodules/PassRenderer:PassRenderer",
         "//submodules/TinyThumbnail:TinyThumbnail",
         "//submodules/ImageTransparency:ImageTransparency",
         "//submodules/TelegramNotices:TelegramNotices",
@@ -163,6 +200,9 @@ swift_library(
         "//submodules/PasscodeUI:PasscodeUI",
         "//submodules/CallListUI:CallListUI",
         "//submodules/ChatListUI:ChatListUI",
+        "//submodules/TelegramUI/Components/ChatList/ChatListV2Model",
+        "//submodules/TelegramUI/Components/Settings/SettingsModel",
+        "//submodules/TelegramUI/Components/ChatList/ChatListV2Screen",
         "//submodules/ChatTitleActivityNode:ChatTitleActivityNode",
         "//submodules/DeleteChatPeerActionSheetItem:DeleteChatPeerActionSheetItem",
         "//submodules/LanguageSuggestionUI:LanguageSuggestionUI",
@@ -316,9 +356,18 @@ swift_library(
         "//submodules/TelegramUI/Components/SendInviteLinkScreen",
         "//submodules/TelegramUI/Components/ChatFolderLinkPreviewScreen",
         "//submodules/TelegramUI/Components/SliderContextItem:SliderContextItem",
+        "//submodules/TelegramUI/Components/CoreList:CoreList",
+        "//submodules/TelegramUI/Components/CoreListComponentHost",
+        "//submodules/TelegramUI/Components/ListViewItemCoreListHost",
+        "//submodules/TelegramUI/Components/Chat/ChatHistoryListViewBackend",
+        "//submodules/TelegramUI/Components/News/NewsScreen",
+        "//submodules/TelegramUI/Components/News/NewsFeedSupport",
         "//submodules/TelegramUI/Components/Stories/StoryContainerScreen",
         "//submodules/TelegramUI/Components/CameraScreen",
         "//submodules/TelegramUI/Components/MediaEditorScreen",
+        "//submodules/TelegramUI/Components/ChatMediaEditorScreen",
+        "//submodules/TelegramUI/Components/MediaEditorBottomControls",
+        "//submodules/TelegramUI/Components/ChatMediaSend",
         "//submodules/TelegramUI/Components/ChatScheduleTimeController",
         "//submodules/ICloudResources",
         "//submodules/TelegramUI/Components/LegacyCamera",
@@ -358,6 +407,7 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatUserInfoItem",
         "//submodules/TelegramUI/Components/Chat/ChatNewThreadInfoItem",
         "//submodules/TelegramUI/Components/Chat/ChatInputPanelNode",
+        "//submodules/TelegramUI/Components/TabBarLayout",
         "//submodules/TelegramUI/Components/Chat/ChatButtonKeyboardInputNode",
         "//submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode",
         "//submodules/TelegramUI/Components/Chat/ChatContextResultPeekContent",
@@ -400,6 +450,7 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessageMapBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageMediaBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageProfilePhotoSuggestionContentNode",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageCommunityChangedBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageStoryMentionContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageUnsupportedBubbleContentNode",
@@ -409,17 +460,27 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessageDisableCopyProtectionBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode",
         "//submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageTransferBubbleContentNode",
+        "//submodules/TelegramUI/Components/Premium/PremiumDiamondComponent",
         "//submodules/TelegramUI/Components/Chat/ChatRecentActionsController",
         "//submodules/TelegramUI/Components/Chat/ChatNavigationButton",
         "//submodules/TelegramUI/Components/Chat/ChatLoadingNode",
+        "//submodules/TelegramUI/Components/Chat/ChatCompanion",
+        "//submodules/TelegramUI/Components/Chat/CompanionSettingsScreen",
         "//submodules/TelegramUI/Components/Settings/PeerNameColorScreen",
         "//submodules/TelegramUI/Components/ContextMenuScreen",
         "//submodules/TelegramUI/Components/PeerAllowedReactionsScreen",
         "//submodules/MetalEngine",
         "//submodules/TelegramUI/Components/DustEffect",
         "//submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen",
+        "//submodules/TelegramUI/Components/PeerInfo/PeerInfoPaneNode",
+        "//submodules/TelegramUI/Components/PeerInfo/PeerInfoData",
+        "//submodules/TelegramUI/Components/PeerInfo/PeerInfoPanes",
+        "//submodules/TelegramUI/Components/PeerInfo/PeerInfoCommon",
+        "//submodules/TelegramUI/Components/PeerInfo/ProfileScreen",
         "//submodules/TelegramUI/Components/Chat/ChatMessageSelectionInputPanelNode",
         "//submodules/TelegramUI/Components/Chat/ChatQrCodeScreen",
+        "//submodules/TelegramUI/Components/QrStudioScreen",
         "//submodules/UIKitRuntimeUtils",
         "//submodules/TelegramUI/Components/SavedMessages/SavedMessagesScreen",
         "//submodules/TelegramUI/Components/Settings/WallpaperGalleryScreen",
@@ -467,6 +528,19 @@ swift_library(
         "//submodules/TelegramUI/Components/SpaceWarpView",
         "//submodules/TelegramUI/Components/MiniAppListScreen",
         "//submodules/TelegramUI/Components/Stars/StarsIntroScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletPeerSelectionScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletReceiveScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletImportScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletSettingsScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletAppsScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletWordsScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletInfoScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletConnectScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletSendScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletTransactionScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletCollectibleScreen",
+        "//submodules/TelegramUI/Components/Wallet/WalletAuthorizationUI",
         "//submodules/TelegramUI/Components/Gifts/GiftOptionsScreen",
         "//submodules/TelegramUI/Components/Gifts/GiftStoreScreen",
         "//submodules/TelegramUI/Components/Gifts/GiftSetupScreen",
@@ -477,13 +551,22 @@ swift_library(
         "//submodules/TelegramUI/Components/Settings/AccountFreezeInfoScreen",
         "//submodules/TelegramUI/Components/JoinSubjectScreen",
         "//submodules/TelegramUI/Components/Chat/QuickShareScreen",
+        "//submodules/TelegramUI/Components/ShareScreen",
         "//submodules/TelegramUI/Components/ButtonComponent",
         "//submodules/Components/BlurredBackgroundComponent",
         "//submodules/TelegramUI/Components/CheckComponent",
         "//submodules/TelegramUI/Components/MarqueeComponent",
+        "//submodules/TelegramUI/Components/Communities/CommunitiesScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityAddScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityAdminApprovalScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityEditScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityPrivateChatScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityRequestsScreen",
+        "//submodules/TelegramUI/Components/Communities/CommunityViewScreen",
         "//submodules/TelegramUI/Components/PeerInfo/PostSuggestionsSettingsScreen",
         "//submodules/TelegramUI/Components/ForumSettingsScreen",
         "//submodules/TelegramUI/Components/Chat/ChatSideTopicsPanel",
+        "//submodules/TelegramUI/Components/Chat/ChatSideListPanel",
         "//submodules/TelegramUI/Components/GifVideoLayer",
         "//submodules/TelegramUI/Components/BatchVideoRendering",
         "//submodules/TelegramUI/Components/ComposeTodoScreen",
@@ -493,8 +576,10 @@ swift_library(
         "//submodules/TelegramUI/Components/MediaManager/PeerMessagesMediaPlaylist",
         "//submodules/TelegramUI/Components/ChatThemeScreen",
         "//submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode",
+        "//submodules/TelegramUI/Components/Chat/ChatInputDictation",
         "//submodules/ContactsHelper",
         "//submodules/TelegramUI/Components/GlassBackgroundComponent",
+        "//submodules/TelegramUI/Components/LiquidGlassShapes",
         "//submodules/TelegramUI/Components/Chat/ChatInputAccessoryPanel",
         "//submodules/TelegramUI/Components/Chat/ChatInputMessageAccessoryPanel",
         "//submodules/TelegramUI/Components/Chat/ChatRecordingViewOnceButtonNode",
@@ -503,13 +588,19 @@ swift_library(
         "//submodules/TelegramUI/Components/AttachmentFileController",
         "//submodules/TelegramUI/Components/Contacts/NewContactScreen",
         "//submodules/TelegramUI/Components/Chat/ChatSendAsContextMenu",
-        "//submodules/TelegramUI/Components/NavigationBarImpl",
+        "//submodules/TelegramUI/Components/NavigationBarNode",
+        "//submodules/TelegramUI/Components/NavigationExpansionTransition",
+        "//submodules/TelegramUI/Components/NavigationBarComponent",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
+        "//submodules/TelegramUI/Components/SideColumnLayout",
         "//submodules/TelegramUI/Components/GlobalControlPanelsContext",
         "//submodules/TelegramUI/Components/MediaPlaybackHeaderPanelComponent",
         "//submodules/TelegramUI/Components/LiveLocationHeaderPanelComponent",
         "//submodules/TelegramUI/Components/TranslateHeaderPanelComponent",
         "//submodules/TelegramUI/Components/AdPanelHeaderPanelComponent",
         "//submodules/TelegramUI/Components/MessageFeeHeaderPanelComponent",
+        "//submodules/TelegramUI/Components/MessageWidget/MessageWidget",
+        "//submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode",
         "//submodules/TelegramUI/Components/LegacyChatHeaderPanelComponent",
         "//submodules/TelegramUI/Components/GroupCallHeaderPanelComponent",
         "//submodules/TelegramUI/Components/Chat/ChatSearchNavigationContentNode",
@@ -517,6 +608,8 @@ swift_library(
         "//submodules/TelegramUI/Components/Gifts/GiftDemoScreen",
         "//submodules/TelegramUI/Components/EmojiGameStakeScreen",
         "//submodules/TelegramUI/Components/AlertComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertHeaderComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertCheckComponent",
         "//submodules/TelegramUI/Components/Chat/ChatAgeRestrictionAlertController",
         "//submodules/TelegramUI/Components/CocoonInfoScreen",
         "//submodules/TelegramUI/Components/ProxyServerPreviewScreen",
@@ -529,10 +622,16 @@ swift_library(
         "//submodules/TelegramUI/Components/RankChatPreviewItem",
         "//submodules/TelegramUI/Components/TextProcessingScreen",
         "//submodules/TelegramUI/Components/CreateBotScreen",
-    ] + select({
-        "@build_bazel_rules_apple//apple:ios_arm64": appcenter_targets,
-        "//build-system:ios_sim_arm64": [],
-    }),
+        "//submodules/TelegramUI/Components/RichTextAttachmentScreen",
+        "//submodules/TelegramUI/Components/RichTextEditorMessageConversion",
+        "//submodules/TelegramUI/Components/RichTextEditor:RichTextEditorCore",
+        "//submodules/TelegramUI/Components/RichTextEditor:RichTextEditorUIKit",
+        "//submodules/TelegramUI/Components/RichTextEditorMediaView",
+        "//submodules/TelegramUI/Components/Chat/ChatRichTextEditorComposer",
+        "//submodules/WalletContext",
+        "//submodules/PasscodeCore",
+        "//submodules/MTProtoRustEngine:MTProtoRustEngine",
+    ],
     visibility = [
         "//visibility:public",
     ],

@@ -17,6 +17,7 @@ public enum ChatNavigationButtonAction: Equatable {
     case toggleOutgoingTranslation(peerId: Int64, isEnabled: Bool)
     case spacer
     case edit
+    case toggleSideList
 }
 
 public struct ChatNavigationButton: Equatable {

@@ -84,7 +84,7 @@ func textInputContextPanel(context: AccountContext, chatPresentationInterfaceSta
                 }
             }
             
-            let query = chatPresentationInterfaceState.interfaceState.composeInputState.inputText.string
+            let query = chatPresentationInterfaceState.interfaceState.composeInputState.content.plainText
             
             if let currentPanel = currentPanel as? InlineReactionSearchPanel {
                 currentPanel.updateResults(results: results.map({ $0.file }), query: query)
@@ -213,7 +213,7 @@ func inputContextPanelForChatPresentationIntefaceState(_ chatPresentationInterfa
                     }
                 }
                 
-                let query = chatPresentationInterfaceState.interfaceState.composeInputState.inputText.string
+                let query = chatPresentationInterfaceState.interfaceState.composeInputState.content.plainText
                 
                 if let currentPanel = currentPanel as? InlineReactionSearchPanel {
                     currentPanel.updateResults(results: results.map({ $0.file }), query: query)
@@ -245,7 +245,7 @@ func inputContextPanelForChatPresentationIntefaceState(_ chatPresentationInterfa
         case .commands:
             return nil
         case let .contextRequestResult(_, results):
-            if let results = results, (!results.results.isEmpty || results.switchPeer != nil || results.webView != nil) {
+            if let results = results, (!results.results.isEmpty || ChatContextResultsButton(results: results) != nil) {
                 switch results.presentation {
                     case .list:
                         if let currentPanel = currentPanel as? VerticalListContextResultsChatInputContextPanelNode {

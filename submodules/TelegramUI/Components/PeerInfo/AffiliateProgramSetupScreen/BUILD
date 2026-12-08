@@ -27,7 +27,7 @@ swift_library(
         "//submodules/TelegramUI/Components/ListSectionComponent",
         "//submodules/TelegramUI/Components/ListItemSliderSelectorComponent",
         "//submodules/TelegramUI/Components/ListActionItemComponent",
-        "//submodules/Components/BlurredBackgroundComponent",
+        "//submodules/TelegramUI/Components/EdgeEffect",
         "//submodules/Markdown",
         "//submodules/PresentationDataUtils",
         "//submodules/TelegramUI/Components/Stories/PeerListItemComponent",
@@ -39,6 +39,8 @@ swift_library(
         "//submodules/TelegramUI/Components/ToastComponent",
         "//submodules/AvatarNode",
         "//submodules/TelegramUI/Components/Premium/PremiumCoinComponent",
+        "//submodules/Components/ResizableSheetComponent",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
     ],
     visibility = [
         "//visibility:public",
