@@ -1108,14 +1108,14 @@ final class StorageUsageScreenComponent: Component {
                                 result[.privateChats, default: 0] += 1
                             case .legacyGroup:
                                 result[.groups, default: 0] += 1
-                            case .community:
-                                result[.channels, default: 0] += 1
                             case let .channel(channel):
                                 if case .group = channel.info {
                                     result[.groups, default: 0] += 1
                                 } else {
                                     result[.channels, default: 0] += 1
                                 }
+                            case .community:
+                                break
                             }
                         }
                         
@@ -3202,14 +3202,14 @@ final class StorageUsageScreenComponent: Component {
                             peerCategory = .privateChats
                         case .legacyGroup:
                             peerCategory = .groups
-                        case .community:
-                            peerCategory = .channels
                         case let .channel(channel):
                             if case .group = channel.info {
                                 peerCategory = .groups
                             } else {
                                 peerCategory = .channels
                             }
+                        case .community:
+                            continue
                         }
 
                         if peerCategory != mappedCategory {
