@@ -35,8 +35,9 @@ private func telewhiteClearConsumeContentState(postbox: Postbox, id: MessageId) 
                     break loop
                 }
             }
-            var updatedTags = currentMessage.tags
-            updatedTags.remove(.unseenPersonalMessage)
+            // 13.5 dropped the .unseenPersonalMessage tag; the consumed attribute above is the
+            // unseen state now, exactly as upstream's own consume path below does it.
+            let updatedTags = currentMessage.tags
             return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
         })
     }
