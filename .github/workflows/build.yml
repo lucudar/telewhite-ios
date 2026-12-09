@@ -145,6 +145,9 @@ jobs:
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_telegram_ios"
 
           python3 build-system/Make/ImportCertificates.py --path build-input/generated-codesigning/certs
+          # Bazel drops a failed action's stderr above 1 MB, which hid every Swift error of
+          # TelegramCore in build 270 (2.8 MB of output). Lift the cap; the rc is read by both builds.
+          echo 'build --experimental_ui_max_stdouterr_bytes=-1' >> "$HOME/.bazelrc"
           # --continueOnError forwards bazel's --keep_going: one run reports every
           # broken target instead of stopping at the first. Harmless on a green tree
           # (the IPA is still produced); drop it if runs get too slow.

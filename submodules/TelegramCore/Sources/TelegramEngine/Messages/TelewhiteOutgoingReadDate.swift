@@ -1,6 +1,6 @@
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 
 /// Why we do (or do not) know when the recipient read one of our outgoing messages.
 ///
