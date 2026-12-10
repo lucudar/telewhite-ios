@@ -258,13 +258,67 @@ API_AVAILABLE(ios(10))
     return result;
 }
 
+// The groups this binary is actually signed with. A re-signer may keep only the groups its
+// profile allows, or copy the profile's list into the signature without leaving that profile
+// where telewhiteAppGroupsFromEmbeddedProfile looks for it, so read the signature itself: the
+// XML entitlements blob sits in the code signature at the end of the executable.
++ (NSArray<NSString *> * _Nonnull)telewhiteAppGroupsFromOwnSignature {
+    NSString *executablePath = [[NSBundle mainBundle] executablePath];
+    if (executablePath == nil) {
+        return @[];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:executablePath options:NSDataReadingMappedIfSafe error:nil];
+    if (data == nil || data.length == 0) {
+        return @[];
+    }
+
+    NSUInteger window = MIN(data.length, (NSUInteger)(8 * 1024 * 1024));
+    NSRange tail = NSMakeRange(data.length - window, window);
+    NSData *keyTag = [@"<key>com.apple.security.application-groups</key>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange keyRange = [data rangeOfData:keyTag options:NSDataSearchBackwards range:tail];
+    if (keyRange.location == NSNotFound) {
+        return @[];
+    }
+    NSData *openTag = [@"<?xml" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *closeTag = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange openRange = [data rangeOfData:openTag options:NSDataSearchBackwards range:NSMakeRange(tail.location, keyRange.location - tail.location)];
+    if (openRange.location == NSNotFound) {
+        return @[];
+    }
+    NSRange closeRange = [data rangeOfData:closeTag options:0 range:NSMakeRange(keyRange.location, NSMaxRange(tail) - keyRange.location)];
+    if (closeRange.location == NSNotFound) {
+        return @[];
+    }
+
+    NSRange plistRange = NSMakeRange(openRange.location, NSMaxRange(closeRange) - openRange.location);
+    NSDictionary *entitlements = [NSPropertyListSerialization propertyListWithData:[data subdataWithRange:plistRange] options:NSPropertyListImmutable format:nil error:nil];
+    if (![entitlements isKindOfClass:[NSDictionary class]]) {
+        return @[];
+    }
+    NSArray *groups = entitlements[@"com.apple.security.application-groups"];
+    if (![groups isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+
+    NSMutableArray<NSString *> *result = [[NSMutableArray alloc] init];
+    for (id group in groups) {
+        if ([group isKindOfClass:[NSString class]]) {
+            [result addObject:group];
+        }
+    }
+    [result sortUsingSelector:@selector(compare:)];
+    return result;
+}
+
 + (NSString * _Nullable)telewhiteResolvedAppGroupName:(NSString * _Nonnull)baseAppBundleId {
     static NSString *cachedGroupName = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSMutableArray<NSString *> *candidates = [[NSMutableArray alloc] init];
         [candidates addObject:[@"group." stringByAppendingString:baseAppBundleId]];
-        for (NSString *group in [self telewhiteAppGroupsFromEmbeddedProfile]) {
+        NSArray<NSString *> *signedGroups = [self telewhiteAppGroupsFromOwnSignature];
+        NSArray<NSString *> *profileGroups = [self telewhiteAppGroupsFromEmbeddedProfile];
+        for (NSString *group in [signedGroups arrayByAddingObjectsFromArray:profileGroups]) {
             if (![candidates containsObject:group]) {
                 [candidates addObject:group];
             }
@@ -274,9 +328,13 @@ API_AVAILABLE(ios(10))
         for (NSString *candidate in candidates) {
             if ([fileManager containerURLForSecurityApplicationGroupIdentifier:candidate] != nil) {
                 cachedGroupName = candidate;
-                return;
+                break;
             }
         }
+
+        // One line in the device log (idevicesyslog / Console) per process, so a sideload that
+        // lands on a black screen shows which groups the signature and the profile offered.
+        NSLog(@"Telewhite app group: bundle=%@ signed=%@ profile=%@ resolved=%@", [[NSBundle mainBundle] bundleIdentifier], signedGroups, profileGroups, cachedGroupName ?: @"(none)");
     });
     return cachedGroupName;
 }
