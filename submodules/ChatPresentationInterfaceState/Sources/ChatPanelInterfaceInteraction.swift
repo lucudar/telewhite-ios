@@ -9,6 +9,7 @@ import ContextUI
 import TooltipUI
 import UndoUI
 import TextFormat
+import ChatInterfaceState
 
 public enum ChatLoadingMessageSubject {
     case generic
@@ -20,6 +21,9 @@ public enum ChatFinishMediaRecordingAction {
     case preview
     case pause
     case send(viewOnce: Bool)
+    /// A voice recording turns into dictation: the chat lets go of the recorder without stopping it. The input panel
+    /// holds on to it, feeds what it hears to the speech recognizer, and stops it when the dictation ends.
+    case dictate
 }
 
 public final class ChatPanelInterfaceInteractionStatuses {
@@ -63,6 +67,11 @@ public enum ChatTranslationDisplayType {
 }
 
 public final class ChatPanelInterfaceInteraction {
+    /// Puts `mediaDraft` (or none) in place of the voice draft and `textState` in the field, in one update laid out on
+    /// `transition`: dictation trades a voice draft for its text and back, moving its own pieces on the same transition.
+    /// Set by the chat.
+    public var replaceVoiceDraft: ((_ mediaDraft: ChatInterfaceMediaDraftState?, _ textState: ChatTextInputState, _ transition: ContainedViewLayoutTransition) -> Void)?
+
     public enum OpenSuggestPostMode {
         case `default`
         case editMessage
@@ -113,6 +122,7 @@ public final class ChatPanelInterfaceInteraction {
     public let beginMediaRecording: (Bool) -> Void
     public let finishMediaRecording: (ChatFinishMediaRecordingAction) -> Void
     public let stopMediaRecording: () -> Void
+    public let stopIncomingStreamingMessage: () -> Void
     public let lockMediaRecording: () -> Void
     public let resumeMediaRecording: () -> Void
     public let deleteRecordedMedia: () -> Void
@@ -153,6 +163,8 @@ public final class ChatPanelInterfaceInteraction {
     public let openScheduledMessages: () -> Void
     public let displaySearchResultsTooltip: (ASDisplayNode, CGRect) -> Void
     public let unarchivePeer: () -> Void
+    /// "Not Spam" on the bar of a chat the server marked as spam.
+    public let reportPeerNotSpam: () -> Void
     public let scrollToTop: () -> Void
     public let viewReplies: (EngineMessage.Id?, ChatReplyThreadMessage) -> Void
     public let activatePinnedListPreview: (ASDisplayNode, ContextGesture) -> Void
@@ -196,6 +208,7 @@ public final class ChatPanelInterfaceInteraction {
     public let presentInputTextTranslation: (NSAttributedString, @escaping (NSAttributedString) -> Void) -> Void
     public let sendEmoji: (String, ChatTextInputTextCustomEmojiAttribute, Bool) -> Void
     public let openAICompose: () -> Void
+    public let openExpandedInput: () -> Void
     public let openSetPeerAvatar: () -> Void
     public let requestLayout: (ContainedViewLayoutTransition) -> Void
     public let chatController: () -> ViewController?
@@ -245,6 +258,7 @@ public final class ChatPanelInterfaceInteraction {
         beginMediaRecording: @escaping (Bool) -> Void,
         finishMediaRecording: @escaping (ChatFinishMediaRecordingAction) -> Void,
         stopMediaRecording: @escaping () -> Void,
+        stopIncomingStreamingMessage: @escaping () -> Void,
         lockMediaRecording: @escaping () -> Void,
         resumeMediaRecording: @escaping () -> Void,
         deleteRecordedMedia: @escaping () -> Void,
@@ -285,6 +299,7 @@ public final class ChatPanelInterfaceInteraction {
         openScheduledMessages: @escaping () -> Void,
         displaySearchResultsTooltip: @escaping (ASDisplayNode, CGRect) -> Void,
         unarchivePeer: @escaping () -> Void,
+        reportPeerNotSpam: @escaping () -> Void = {},
         scrollToTop: @escaping () -> Void,
         viewReplies: @escaping (EngineMessage.Id?, ChatReplyThreadMessage) -> Void,
         activatePinnedListPreview: @escaping (ASDisplayNode, ContextGesture) -> Void,
@@ -324,6 +339,7 @@ public final class ChatPanelInterfaceInteraction {
         presentInputTextTranslation: @escaping (NSAttributedString, @escaping (NSAttributedString) -> Void) -> Void,
         sendEmoji: @escaping (String, ChatTextInputTextCustomEmojiAttribute, Bool) -> Void,
         openAICompose: @escaping () -> Void,
+        openExpandedInput: @escaping () -> Void,
         openSetPeerAvatar: @escaping () -> Void,
         updateHistoryFilter: @escaping ((ChatPresentationInterfaceState.HistoryFilter?) -> ChatPresentationInterfaceState.HistoryFilter?) -> Void,
         updateChatLocationThread: @escaping (Int64?, ChatControllerAnimateInnerChatSwitchDirection?) -> Void,
@@ -376,6 +392,7 @@ public final class ChatPanelInterfaceInteraction {
         self.beginMediaRecording = beginMediaRecording
         self.finishMediaRecording = finishMediaRecording
         self.stopMediaRecording = stopMediaRecording
+        self.stopIncomingStreamingMessage = stopIncomingStreamingMessage
         self.lockMediaRecording = lockMediaRecording
         self.resumeMediaRecording = resumeMediaRecording
         self.deleteRecordedMedia = deleteRecordedMedia
@@ -416,6 +433,7 @@ public final class ChatPanelInterfaceInteraction {
         self.openScheduledMessages = openScheduledMessages
         self.displaySearchResultsTooltip = displaySearchResultsTooltip
         self.unarchivePeer = unarchivePeer
+        self.reportPeerNotSpam = reportPeerNotSpam
         self.scrollToTop = scrollToTop
         self.viewReplies = viewReplies
         self.activatePinnedListPreview = activatePinnedListPreview
@@ -455,6 +473,7 @@ public final class ChatPanelInterfaceInteraction {
         self.presentInputTextTranslation = presentInputTextTranslation
         self.sendEmoji = sendEmoji
         self.openAICompose = openAICompose
+        self.openExpandedInput = openExpandedInput
         self.openSetPeerAvatar = openSetPeerAvatar
         self.updateHistoryFilter = updateHistoryFilter
         self.updateChatLocationThread = updateChatLocationThread
@@ -514,6 +533,7 @@ public final class ChatPanelInterfaceInteraction {
         }, beginMediaRecording: { _ in
         }, finishMediaRecording: { _ in
         }, stopMediaRecording: {
+        }, stopIncomingStreamingMessage: {
         }, lockMediaRecording: {
         }, resumeMediaRecording: {
         }, deleteRecordedMedia: {
@@ -594,6 +614,7 @@ public final class ChatPanelInterfaceInteraction {
         }, presentInputTextTranslation: { _, _ in
         }, sendEmoji: { _, _, _ in
         }, openAICompose: {
+        }, openExpandedInput: {
         }, openSetPeerAvatar: {
         }, updateHistoryFilter: { _ in
         }, updateChatLocationThread: { _, _ in

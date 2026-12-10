@@ -1,5 +1,10 @@
 #import <BuildConfig/BuildConfig.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 static NSString *telegramApplicationSecretKey = @"telegramApplicationSecretKey_v3";
 API_AVAILABLE(ios(10))
 @interface LocalPrivateKey : NSObject {
@@ -72,7 +77,6 @@ API_AVAILABLE(ios(10))
     NSData * _Nullable _bundleData;
     int32_t _apiId;
     NSString * _Nonnull _apiHash;
-    NSString * _Nullable _appCenterId;
     NSMutableDictionary * _Nonnull _dataDict;
 }
 
@@ -129,7 +133,6 @@ API_AVAILABLE(ios(10))
     if (self != nil) {
         _apiId = APP_CONFIG_API_ID;
         _apiHash = @(APP_CONFIG_API_HASH);
-        _appCenterId = @(APP_CONFIG_APP_CENTER_ID);
         
         _dataDict = [[NSMutableDictionary alloc] init];
         
@@ -168,10 +171,6 @@ API_AVAILABLE(ios(10))
 
 - (NSString * _Nonnull)apiHash {
     return _apiHash;
-}
-
-- (NSString * _Nullable)appCenterId {
-    return _appCenterId;
 }
 
 - (bool)isInternalBuild {
@@ -259,13 +258,67 @@ API_AVAILABLE(ios(10))
     return result;
 }
 
+// The groups this binary is actually signed with. A re-signer may keep only the groups its
+// profile allows, or copy the profile's list into the signature without leaving that profile
+// where telewhiteAppGroupsFromEmbeddedProfile looks for it, so read the signature itself: the
+// XML entitlements blob sits in the code signature at the end of the executable.
++ (NSArray<NSString *> * _Nonnull)telewhiteAppGroupsFromOwnSignature {
+    NSString *executablePath = [[NSBundle mainBundle] executablePath];
+    if (executablePath == nil) {
+        return @[];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:executablePath options:NSDataReadingMappedIfSafe error:nil];
+    if (data == nil || data.length == 0) {
+        return @[];
+    }
+
+    NSUInteger window = MIN(data.length, (NSUInteger)(8 * 1024 * 1024));
+    NSRange tail = NSMakeRange(data.length - window, window);
+    NSData *keyTag = [@"<key>com.apple.security.application-groups</key>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange keyRange = [data rangeOfData:keyTag options:NSDataSearchBackwards range:tail];
+    if (keyRange.location == NSNotFound) {
+        return @[];
+    }
+    NSData *openTag = [@"<?xml" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *closeTag = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange openRange = [data rangeOfData:openTag options:NSDataSearchBackwards range:NSMakeRange(tail.location, keyRange.location - tail.location)];
+    if (openRange.location == NSNotFound) {
+        return @[];
+    }
+    NSRange closeRange = [data rangeOfData:closeTag options:0 range:NSMakeRange(keyRange.location, NSMaxRange(tail) - keyRange.location)];
+    if (closeRange.location == NSNotFound) {
+        return @[];
+    }
+
+    NSRange plistRange = NSMakeRange(openRange.location, NSMaxRange(closeRange) - openRange.location);
+    NSDictionary *entitlements = [NSPropertyListSerialization propertyListWithData:[data subdataWithRange:plistRange] options:NSPropertyListImmutable format:nil error:nil];
+    if (![entitlements isKindOfClass:[NSDictionary class]]) {
+        return @[];
+    }
+    NSArray *groups = entitlements[@"com.apple.security.application-groups"];
+    if (![groups isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+
+    NSMutableArray<NSString *> *result = [[NSMutableArray alloc] init];
+    for (id group in groups) {
+        if ([group isKindOfClass:[NSString class]]) {
+            [result addObject:group];
+        }
+    }
+    [result sortUsingSelector:@selector(compare:)];
+    return result;
+}
+
 + (NSString * _Nullable)telewhiteResolvedAppGroupName:(NSString * _Nonnull)baseAppBundleId {
     static NSString *cachedGroupName = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSMutableArray<NSString *> *candidates = [[NSMutableArray alloc] init];
         [candidates addObject:[@"group." stringByAppendingString:baseAppBundleId]];
-        for (NSString *group in [self telewhiteAppGroupsFromEmbeddedProfile]) {
+        NSArray<NSString *> *signedGroups = [self telewhiteAppGroupsFromOwnSignature];
+        NSArray<NSString *> *profileGroups = [self telewhiteAppGroupsFromEmbeddedProfile];
+        for (NSString *group in [signedGroups arrayByAddingObjectsFromArray:profileGroups]) {
             if (![candidates containsObject:group]) {
                 [candidates addObject:group];
             }
@@ -275,9 +328,13 @@ API_AVAILABLE(ios(10))
         for (NSString *candidate in candidates) {
             if ([fileManager containerURLForSecurityApplicationGroupIdentifier:candidate] != nil) {
                 cachedGroupName = candidate;
-                return;
+                break;
             }
         }
+
+        // One line in the device log (idevicesyslog / Console) per process, so a sideload that
+        // lands on a black screen shows which groups the signature and the profile offered.
+        NSLog(@"Telewhite app group: bundle=%@ signed=%@ profile=%@ resolved=%@", [[NSBundle mainBundle] bundleIdentifier], signedGroups, profileGroups, cachedGroupName ?: @"(none)");
     });
     return cachedGroupName;
 }
@@ -302,6 +359,14 @@ API_AVAILABLE(ios(10))
     NSString *bundleSeedID = [[components objectEnumerator] nextObject];
     CFRelease(result);
     return bundleSeedID;
+}
+
++ (NSString * _Nullable)keychainAccessGroupForBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
+    NSString *bundleSeedId = [self bundleSeedId];
+    if (bundleSeedId.length == 0 || baseAppBundleId.length == 0) {
+        return nil;
+    }
+    return [bundleSeedId stringByAppendingFormat:@".%@", baseAppBundleId];
 }
 
 + (NSData * _Nullable)applicationSecretTag:(bool)isCheckKey {
@@ -448,6 +513,33 @@ API_AVAILABLE(ios(10))
     NSString *filePath = [rootPath stringByAppendingPathComponent:@".tempkey"];
     //NSString *encryptedPath = [rootPath stringByAppendingPathComponent:@".tempkeyEncrypted"];
     
+    // The app and its extensions (notification service, widget, intents) derive the key
+    // independently. Two processes that both find no key (or both find a 32-byte key that
+    // still needs a salt) would each generate different random material and the last
+    // writer would win, leaving the other's freshly keyed database unreadable. Serialize
+    // the read-generate-write sequence with an advisory lock held across the whole step.
+    NSString *lockPath = [rootPath stringByAppendingPathComponent:@".tempkey.lock"];
+    // Bounded: the holder may be suspended by iOS between taking and releasing the lock,
+    // and a blocked waiter would stall the app's launch or burn an extension's budget. After
+    // ~2 s proceed unlocked, which is what this code always did before the lock existed.
+    int lockFd = open([lockPath fileSystemRepresentation], O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    BOOL locked = NO;
+    if (lockFd >= 0) {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            if (flock(lockFd, LOCK_EX | LOCK_NB) == 0) {
+                locked = YES;
+                break;
+            }
+            if (errno != EWOULDBLOCK) {
+                break;
+            }
+            usleep(20 * 1000);
+        }
+        if (!locked) {
+            NSLog(@"deviceSpecificEncryptionParameters: proceeding without the key lock");
+        }
+    }
+    
     NSData *currentData = [NSData dataWithContentsOfFile:filePath];
     NSData *resultData = nil;
     if (currentData != nil && currentData.length == 32 + 16) {
@@ -455,13 +547,26 @@ API_AVAILABLE(ios(10))
     }
     if (resultData == nil) {
         NSMutableData *randomData = [[NSMutableData alloc] initWithLength:32 + 16];
-        int result = SecRandomCopyBytes(kSecRandomDefault, randomData.length, [randomData mutableBytes]);
+        if (SecRandomCopyBytes(kSecRandomDefault, randomData.length, randomData.mutableBytes) != errSecSuccess) {
+            // This buffer becomes the database key and is persisted; it must never
+            // be left at the all-zero contents initWithLength: gave it. arc4random_buf
+            // cannot fail.
+            arc4random_buf(randomData.mutableBytes, randomData.length);
+        }
         if (currentData != nil && currentData.length == 32) { // upgrade key with salt
             [currentData getBytes:randomData.mutableBytes length:32];
         }
-        assert(result == 0);
         resultData = randomData;
-        [resultData writeToFile:filePath atomically:false];
+        // Atomic: a reader that does not take the lock (older builds) must never see a
+        // torn write, which is indistinguishable from "no key yet".
+        [resultData writeToFile:filePath atomically:true];
+    }
+    
+    if (lockFd >= 0) {
+        if (locked) {
+            flock(lockFd, LOCK_UN);
+        }
+        close(lockFd);
     }
     
     /*if (@available(iOS 11, *)) {

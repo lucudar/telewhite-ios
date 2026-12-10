@@ -6,12 +6,12 @@ import TelegramCore
 import SwiftSignalKit
 import AccountContext
 import StatisticsUI
+import PeerInfoData
 
 final class PeerInfoInteraction {
     let openChat: (EnginePeer.Id?) -> Void
     let openUsername: (String, Bool, Promise<Bool>?) -> Void
     let openPhone: (String, ASDisplayNode, ContextGesture?, Promise<Bool>?) -> Void
-    let editingOpenNotificationSettings: () -> Void
     let editingOpenSoundSettings: () -> Void
     let editingToggleShowMessageText: (Bool) -> Void
     let requestDeleteContact: () -> Void
@@ -25,11 +25,16 @@ final class PeerInfoInteraction {
     let openDeleteReaction: (EngineMessage.Id) -> Void
     let openShareBot: () -> Void
     let openAddBotToGroup: () -> Void
+    let openAgentConnect: () -> Void
+    let setAgentActiveProvider: (String) -> Void
+    let openAgentProviderContextMenu: (String, ASDisplayNode, ContextGesture?) -> Void
     let performBotCommand: (PeerInfoBotCommand) -> Void
     let editingOpenPublicLinkSetup: () -> Void
     let editingOpenNameColorSetup: () -> Void
     let editingOpenInviteLinksSetup: () -> Void
     let editingOpenDiscussionGroupSetup: () -> Void
+    let editingOpenAddToCommunity: () -> Void
+    let editingRemoveFromCommunity: (EnginePeer.Id) -> Void
     let editingOpenPostSuggestionsSetup: () -> Void
     let editingOpenRevenue: () -> Void
     let editingOpenStars: () -> Void
@@ -44,7 +49,7 @@ final class PeerInfoInteraction {
     let openPeerInfo: (EnginePeer, Bool) -> Void
     let performMemberAction: (PeerInfoMember, PeerInfoMemberAction) -> Void
     let openPeerInfoContextMenu: (PeerInfoContextSubject, ASDisplayNode, CGRect?) -> Void
-    let performBioLinkAction: (TextLinkItemActionType, TextLinkItem) -> Void
+    let performBioLinkAction: (TextLinkItemActionType, TextLinkItem, ASDisplayNode?, CGRect?) -> Void
     let requestLayout: (Bool) -> Void
     let openEncryptionKey: () -> Void
     let openSettings: (PeerInfoSettingsSection) -> Void
@@ -59,6 +64,7 @@ final class PeerInfoInteraction {
     let openAddMember: () -> Void
     let openQrCode: () -> Void
     let editingOpenReactionsSetup: () -> Void
+    let editingOpenWelcomeMessages: () -> Void
     let dismissInput: () -> Void
     let openForumSettings: () -> Void
     let displayTopicsLimited: (TopicsLimitedReason) -> Void
@@ -88,7 +94,6 @@ final class PeerInfoInteraction {
     init(
         openUsername: @escaping (String, Bool, Promise<Bool>?) -> Void,
         openPhone: @escaping (String, ASDisplayNode, ContextGesture?, Promise<Bool>?) -> Void,
-        editingOpenNotificationSettings: @escaping () -> Void,
         editingOpenSoundSettings: @escaping () -> Void,
         editingToggleShowMessageText: @escaping (Bool) -> Void,
         requestDeleteContact: @escaping () -> Void,
@@ -103,11 +108,16 @@ final class PeerInfoInteraction {
         openDeleteReaction: @escaping (EngineMessage.Id) -> Void,
         openShareBot: @escaping () -> Void,
         openAddBotToGroup: @escaping () -> Void,
+        openAgentConnect: @escaping () -> Void,
+        setAgentActiveProvider: @escaping (String) -> Void,
+        openAgentProviderContextMenu: @escaping (String, ASDisplayNode, ContextGesture?) -> Void,
         performBotCommand: @escaping (PeerInfoBotCommand) -> Void,
         editingOpenPublicLinkSetup: @escaping () -> Void,
         editingOpenNameColorSetup: @escaping () -> Void,
         editingOpenInviteLinksSetup: @escaping () -> Void,
         editingOpenDiscussionGroupSetup: @escaping () -> Void,
+        editingOpenAddToCommunity: @escaping () -> Void,
+        editingRemoveFromCommunity: @escaping (EnginePeer.Id) -> Void,
         editingOpenPostSuggestionsSetup: @escaping () -> Void,
         editingOpenRevenue: @escaping () -> Void,
         editingOpenStars: @escaping () -> Void,
@@ -122,7 +132,7 @@ final class PeerInfoInteraction {
         openPeerInfo: @escaping (EnginePeer, Bool) -> Void,
         performMemberAction: @escaping (PeerInfoMember, PeerInfoMemberAction) -> Void,
         openPeerInfoContextMenu: @escaping (PeerInfoContextSubject, ASDisplayNode, CGRect?) -> Void,
-        performBioLinkAction: @escaping (TextLinkItemActionType, TextLinkItem) -> Void,
+        performBioLinkAction: @escaping (TextLinkItemActionType, TextLinkItem, ASDisplayNode?, CGRect?) -> Void,
         requestLayout: @escaping (Bool) -> Void,
         openEncryptionKey: @escaping () -> Void,
         openSettings: @escaping (PeerInfoSettingsSection) -> Void,
@@ -137,6 +147,7 @@ final class PeerInfoInteraction {
         openAddMember: @escaping () -> Void,
         openQrCode: @escaping () -> Void,
         editingOpenReactionsSetup: @escaping () -> Void,
+        editingOpenWelcomeMessages: @escaping () -> Void,
         dismissInput: @escaping () -> Void,
         openForumSettings: @escaping () -> Void,
         displayTopicsLimited: @escaping (TopicsLimitedReason) -> Void,
@@ -165,7 +176,6 @@ final class PeerInfoInteraction {
     ) {
         self.openUsername = openUsername
         self.openPhone = openPhone
-        self.editingOpenNotificationSettings = editingOpenNotificationSettings
         self.editingOpenSoundSettings = editingOpenSoundSettings
         self.editingToggleShowMessageText = editingToggleShowMessageText
         self.requestDeleteContact = requestDeleteContact
@@ -180,11 +190,16 @@ final class PeerInfoInteraction {
         self.openDeleteReaction = openDeleteReaction
         self.openShareBot = openShareBot
         self.openAddBotToGroup = openAddBotToGroup
+        self.openAgentConnect = openAgentConnect
+        self.setAgentActiveProvider = setAgentActiveProvider
+        self.openAgentProviderContextMenu = openAgentProviderContextMenu
         self.performBotCommand = performBotCommand
         self.editingOpenPublicLinkSetup = editingOpenPublicLinkSetup
         self.editingOpenNameColorSetup = editingOpenNameColorSetup
         self.editingOpenInviteLinksSetup = editingOpenInviteLinksSetup
         self.editingOpenDiscussionGroupSetup = editingOpenDiscussionGroupSetup
+        self.editingOpenAddToCommunity = editingOpenAddToCommunity
+        self.editingRemoveFromCommunity = editingRemoveFromCommunity
         self.editingOpenPostSuggestionsSetup = editingOpenPostSuggestionsSetup
         self.editingOpenRevenue = editingOpenRevenue
         self.editingOpenStars = editingOpenStars
@@ -214,6 +229,7 @@ final class PeerInfoInteraction {
         self.openAddMember = openAddMember
         self.openQrCode = openQrCode
         self.editingOpenReactionsSetup = editingOpenReactionsSetup
+        self.editingOpenWelcomeMessages = editingOpenWelcomeMessages
         self.dismissInput = dismissInput
         self.openForumSettings = openForumSettings
         self.displayTopicsLimited = displayTopicsLimited

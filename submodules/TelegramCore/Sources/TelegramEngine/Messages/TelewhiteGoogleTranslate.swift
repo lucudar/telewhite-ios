@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 
 // Telewhite: translation through the free Google endpoint instead of Telegram's own
 // messages.translateText.

@@ -1,6 +1,6 @@
 import Foundation
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 // Telewhite: keeps the account reported as offline across actions that make the server
@@ -25,8 +25,8 @@ import MtProtoKit
 //    be: the dense 0.25s step existed to catch the flip at send time, which the chain now
 //    handles precisely.
 //
-// Overlapping sends share a single burst: each new action pushes the deadline out rather than
-// starting a competing loop, which keeps the request count flat when sending an album.
+// Overlapping sends on the same network share a single burst: each new action pushes the
+// deadline out rather than starting a competing loop, keeping request counts flat for albums.
 
 /// Binds a request to the most recent pending message send, so the server runs it right after.
 ///
@@ -48,8 +48,8 @@ final class TelewhitePresenceGuard {
     private static let burstDuration: Double = 8.0
 
     private let lock = NSLock()
-    private var burstEndsAt: Double = 0.0
-    private var isPulsing: Bool = false
+    // All burst state is protected by lock; each scheduled pulse retains its own network.
+    private var burstEndsAtByNetwork: [ObjectIdentifier: Double] = [:]
 
     private init() {
     }
@@ -86,10 +86,10 @@ final class TelewhitePresenceGuard {
     private func beginBurst(network: Network) {
         let deadline = CFAbsoluteTimeGetCurrent() + TelewhitePresenceGuard.burstDuration
 
+        let networkId = ObjectIdentifier(network)
         self.lock.lock()
-        self.burstEndsAt = max(self.burstEndsAt, deadline)
-        let alreadyPulsing = self.isPulsing
-        self.isPulsing = true
+        let alreadyPulsing = self.burstEndsAtByNetwork[networkId] != nil
+        self.burstEndsAtByNetwork[networkId] = max(self.burstEndsAtByNetwork[networkId] ?? 0.0, deadline)
         self.lock.unlock()
 
         if alreadyPulsing {
@@ -106,13 +106,22 @@ final class TelewhitePresenceGuard {
             guard let strongSelf = self else {
                 return
             }
+            let networkId = ObjectIdentifier(network)
+            strongSelf.lock.lock()
+            guard TelewhitePresenceGuard.shouldSuppressPresence() else {
+                strongSelf.burstEndsAtByNetwork[networkId] = nil
+                strongSelf.lock.unlock()
+                return
+            }
+            strongSelf.lock.unlock()
+
             let request: Signal<Api.Bool, MTRpcError> = network.request(Api.functions.account.updateStatus(offline: .boolTrue))
             let _ = request.start()
 
             strongSelf.lock.lock()
-            let shouldContinue = CFAbsoluteTimeGetCurrent() < strongSelf.burstEndsAt
+            let shouldContinue = CFAbsoluteTimeGetCurrent() < (strongSelf.burstEndsAtByNetwork[networkId] ?? 0.0)
             if !shouldContinue {
-                strongSelf.isPulsing = false
+                strongSelf.burstEndsAtByNetwork[networkId] = nil
             }
             strongSelf.lock.unlock()
 

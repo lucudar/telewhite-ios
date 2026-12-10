@@ -143,6 +143,7 @@ extension ChatControllerImpl {
                 self.context.sharedContext.mediaManager.audioRecorder(
                     resumeData: resumeData,
                     beginWithTone: beginWithTone,
+                    pauseMusicOnRecording: self.context.sharedContext.currentMediaInputSettings.with({ $0.pauseMusicOnRecording }),
                     applicationBindings: self.context.sharedContext.applicationBindings,
                     beganWithTone: { _ in
                     }
@@ -185,7 +186,7 @@ extension ChatControllerImpl {
                     allowLiveUpload: allowLiveUpload,
                     viewOnceAvailable: viewOnceAvailable,
                     inputPanelFrame: (currentInputPanelFrame, self.chatDisplayNode.inputNode != nil),
-                    chatNode: self.chatDisplayNode.historyNode,
+                    chatNode: self.chatDisplayNode,
                     completion: { [weak self] message, silentPosting, scheduleTime, repeatPeriod in
                         guard let self, let videoController = self.videoRecorderValue else {
                             return
@@ -252,6 +253,29 @@ extension ChatControllerImpl {
     }
     
     func dismissMediaRecorder(_ action: ChatFinishMediaRecordingAction) {
+        if case .dictate = action {
+            // The recorder keeps running for the input panel's dictation, which stops it.
+            if self.audioRecorderValue != nil {
+                self.dismissAllTooltips()
+                self.recorderDataDisposable.set(nil)
+                self.recorderFeedback = nil
+                self.audioRecorder.set(.single(nil))
+            }
+            return
+        }
+        if !self.presentationInterfaceState.voiceMessagesAvailable, let audioRecorderValue = self.audioRecorderValue {
+            // A chat that doesn't accept voice messages (the user, 2026-11-26): its only recording is dictation's (a long
+            // press on the greyed mic), so whatever ends it (the app going to the background, a call taking the audio,
+            // the discard alert's pause, VoiceOver's send) leaves no voice draft and sends no voice. It stops here; the
+            // input panel takes the live card's text into the field.
+            audioRecorderValue.stop()
+            self.dismissAllTooltips()
+            self.recorderDataDisposable.set(nil)
+            self.recorderFeedback = nil
+            self.audioRecorder.set(.single(nil))
+            return
+        }
+        
         var updatedAction = action
         var isScheduledMessages = false
         if case .scheduledMessages = self.presentationInterfaceState.subject {
@@ -268,6 +292,14 @@ extension ChatControllerImpl {
             sendImmediately = true
         }
         
+        // Telewhite: release-to-send must stop into a recoverable draft first, just like
+        // the preview send button. Cancelling confirmation then keeps the recording.
+        var telewhiteSendViewOnce: Bool?
+        if telewhiteConfirmMediaRecordingSend(), case let .send(viewOnce) = updatedAction {
+            telewhiteSendViewOnce = viewOnce
+            updatedAction = .preview
+        }
+
         if let audioRecorderValue = self.audioRecorderValue {
             switch action {
             case .pause:
@@ -279,7 +311,7 @@ extension ChatControllerImpl {
             self.dismissAllTooltips()
             
             switch updatedAction {
-            case .dismiss:
+            case .dismiss, .dictate:
                 self.recorderDataDisposable.set(nil)
                 self.chatDisplayNode.updateRecordedMediaDeleted(true)
                 self.audioRecorder.set(.single(nil))
@@ -340,6 +372,8 @@ extension ChatControllerImpl {
                                     
                                     if sendImmediately {
                                         strongSelf.interfaceInteraction?.sendRecordedMedia(false, false)
+                                    } else if let telewhiteSendViewOnce {
+                                        strongSelf.sendMediaRecording(viewOnce: telewhiteSendViewOnce)
                                     }
                                 }
                             }
@@ -451,6 +485,9 @@ extension ChatControllerImpl {
                                     })
                                     strongSelf.recorderFeedback = nil
                                     strongSelf.updateDownButtonVisibility()
+                                    if let telewhiteSendViewOnce {
+                                        strongSelf.sendMediaRecording(viewOnce: telewhiteSendViewOnce)
+                                    }
                                 }
                             }
                         }))
@@ -603,12 +640,8 @@ extension ChatControllerImpl {
         
         let insets = layout.insets(options: [.input])
         var screenWidth = layout.size.width
-        if layout.metrics.isTablet {
-            if layout.size.height == layout.deviceMetrics.screenSize.width {
-                screenWidth = layout.deviceMetrics.screenSize.height
-            } else {
-                screenWidth = layout.deviceMetrics.screenSize.width
-            }
+        if layout.metrics.isTablet, let windowSize = layout.metrics.windowSize {
+            screenWidth = windowSize.width
         }
         
         var sideOffset: CGFloat = 18.0
@@ -705,8 +738,8 @@ extension ChatControllerImpl {
 
         // Telewhite: ask before a voice message or a round video actually goes. Recording is a
         // press-and-hold gesture, so letting go in the wrong place has already sent it. Both
-        // kinds pass through here on their way out, which is why the question sits at the top
-        // rather than in each branch below.
+        // kinds, including release-to-send drafts from dismissMediaRecorder, pass through
+        // here before sending.
         if !telewhiteConfirmed, telewhiteConfirmMediaRecordingSend() {
             var isVideo = false
             switch recordedMediaPreview {

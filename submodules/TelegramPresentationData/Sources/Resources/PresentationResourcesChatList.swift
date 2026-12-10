@@ -234,6 +234,23 @@ public struct PresentationResourcesChatList {
             return generateScaledImage(image: generateTintedImage(image: UIImage(bundleImageName: "Chat List/PollVotesBadgeIcon"), color: theme.chatList.unreadBadgeActiveBackgroundColor), size: CGSize(width: diameter, height: diameter), opaque: false)
         })
     }
+
+    public static func badgeBackgroundGram(_ theme: PresentationTheme, diameter: CGFloat, inactive: Bool) -> UIImage? {
+        return theme.image(PresentationResourceParameterKey.badgeBackgroundGram(diameter, inactive), { theme in
+            let color = inactive ? theme.chatList.unreadBadgeInactiveBackgroundColor : theme.chatList.unreadBadgeActiveBackgroundColor
+            return generateImage(CGSize(width: diameter, height: diameter), contextGenerator: { size, context in
+                context.clear(CGRect(origin: .zero, size: size))
+
+                if let background = generateTintedImage(image: UIImage(bundleImageName: "Chat List/GramIconBackground"), color: color), let cgImage = background.cgImage {
+                    context.draw(cgImage, in: CGRect(origin: .zero, size: size))
+                }
+                
+                if let foreground = UIImage(bundleImageName: "Chat List/GramIconForeground"), let cgImage = foreground.cgImage {
+                    context.draw(cgImage, in: CGRect(origin: .zero, size: size))
+                }
+            })
+        })
+    }
     
     public static func badgeBackgroundInactivePollVotes(_ theme: PresentationTheme, diameter: CGFloat) -> UIImage? {
         return theme.image(PresentationResourceParameterKey.badgeBackgroundInactivePollVotes(diameter), { theme in
@@ -256,6 +273,12 @@ public struct PresentationResourcesChatList {
     public static func mutedIcon(_ theme: PresentationTheme) -> UIImage? {
         return theme.image(PresentationResourceKey.chatListMutedIcon.rawValue, { theme in
             return generateTintedImage(image: UIImage(bundleImageName: "Chat List/PeerMutedIcon"), color: theme.chatList.muteIconColor)
+        })
+    }
+    
+    public static func hiddenIcon(_ theme: PresentationTheme) -> UIImage? {
+        return theme.image(PresentationResourceKey.chatListHiddenIcon.rawValue, { theme in
+            return generateTintedImage(image: UIImage(bundleImageName: "Chat List/HiddenIcon"), color: theme.chatList.muteIconColor)
         })
     }
     
@@ -352,6 +375,12 @@ public struct PresentationResourcesChatList {
     public static func voiceMessageIcon(_ theme: PresentationTheme) -> UIImage? {
         return theme.image(PresentationResourceKey.chatListVoiceMessageIcon.rawValue, { theme in
             return generateTintedImage(image: UIImage(bundleImageName: "Chat List/VoiceMessageIcon"), color: theme.chatList.muteIconColor)
+        })
+    }
+    
+    public static func audioIcon(_ theme: PresentationTheme) -> UIImage? {
+        return theme.image(PresentationResourceKey.chatListAudioIcon.rawValue, { theme in
+            return generateTintedImage(image: UIImage(bundleImageName: "Chat List/AudioIcon"), color: theme.chatList.muteIconColor)
         })
     }
     

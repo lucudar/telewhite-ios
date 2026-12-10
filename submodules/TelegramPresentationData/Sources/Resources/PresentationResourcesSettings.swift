@@ -36,20 +36,20 @@ public func renderSettingsIcon(name: String, scaleFactor: CGFloat = 1.0, backgro
         
         guard let image = UIImage(bundleImageName: name), let maskImage = image.cgImage else {
             return
-        }
-        
+            }
+            
         // Without a plate behind it the glyph can occupy a bit more of the row, which
         // keeps the icon column visually as strong as before. Clamped so a glyph that
         // is already full bleed cannot overflow the 30x30 box.
         let glyphScale = min(scaleFactor * 1.15, size.width / max(image.size.width, 1.0))
         let imageSize = CGSize(width: image.size.width * glyphScale, height: image.size.height * glyphScale)
-        let imageRect = CGRect(origin: CGPoint(x: (bounds.width - imageSize.width) * 0.5, y: (bounds.height - imageSize.height) * 0.5), size: imageSize)
-        
-        context.saveGState()
-        context.clip(to: imageRect, mask: maskImage)
+                let imageRect = CGRect(origin: CGPoint(x: (bounds.width - imageSize.width) * 0.5, y: (bounds.height - imageSize.height) * 0.5), size: imageSize)
+                
+                context.saveGState()
+                context.clip(to: imageRect, mask: maskImage)
         context.setFillColor(telewhiteSettingsIconColor.cgColor)
-        context.fill(imageRect)
-        context.restoreGState()
+                context.fill(imageRect)
+                context.restoreGState()
     })
     })
 }
@@ -94,7 +94,7 @@ public func renderAttachAppIcon(iconImage: UIImage?) -> UIImage? {
 
 let colorRed = UIColor(rgb: 0xFF453A)
 let colorGreen = UIColor(rgb: 0x34C759)
-let colorBlue = UIColor(rgb: 0x0079ff)
+let colorBlue = UIColor(rgb: 0x0a84ff)
 let colorLightBlue = UIColor(rgb: 0x32ADE6)
 let colorTeal = UIColor(rgb: 0x00c7be)
 let colorOrange = UIColor(rgb: 0xFF9F0A)
@@ -106,6 +106,7 @@ public struct PresentationResourcesSettings {
     public static var proxy: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Proxy", backgroundColors: [colorGreen]) }
     public static var savedMessages: UIImage? { return renderSettingsIcon(name: "Item List/Icons/SavedMessages", backgroundColors: [colorBlue]) }
     public static var recentCalls: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Phone", backgroundColors: [colorGreen]) }
+    public static var contacts: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Members", backgroundColors: [colorViolet]) }
     public static var devices: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Devices", backgroundColors: [colorOrange]) }
     public static var chatFolders: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Folder", backgroundColors: [colorLightBlue]) }
     public static var stickers: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Sticker", backgroundColors: [colorOrange]) }
@@ -157,15 +158,19 @@ public struct PresentationResourcesSettings {
     public static var timer: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Timer", backgroundColors: [colorPurple]) }
     public static var email: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Email", backgroundColors: [colorViolet]) }
         
-    // Telewhite mod: Premium, Stars and Gift used to be hand-drawn gradient plates.
-    // Routed through renderSettingsIcon so they match the rest of the monochrome column.
     public static var premium: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Premium") }
+
     
-    public static var ton: UIImage? { return renderSettingsIcon(name: "Ads/TonAbout", backgroundColors: [UIColor(rgb: 0x32ade6)]) }
+    public static var ton: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Gram", backgroundColors: [colorBlue]) }
+    public static var gramEarnings: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Earnings", backgroundColors: [colorBlue]) }
+    
+    public static let money = UIImage(bundleImageName: "Settings/Gram")
  
     public static var stars: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Stars") }
+
     
     public static var premiumGift: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Gift") }
+
     
     public static var bot: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Bot", backgroundColors: [colorBlue]) }
 
@@ -202,6 +207,8 @@ public struct PresentationResourcesSettings {
     public static var autoTranslate: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Translation", backgroundColors: [colorPurple]) }
     public static var emojiStatus: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Status", backgroundColors: [colorBlue]) }
     public static var location: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Location", backgroundColors: [colorLightBlue]) }
+    public static var camera: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Video", backgroundColors: [colorGreen]) }
+    public static var microphone: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Microphone", backgroundColors: [colorOrange]) }
     public static var groupRequests: UIImage? { return renderAttachAppIcon(iconImage: UIImage(bundleImageName: "Chat/Info/GroupRequestsIcon")) }
     
     public static var calls: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Phone", backgroundColors: [colorOrange]) }
@@ -212,4 +219,6 @@ public struct PresentationResourcesSettings {
     public static var voices: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Microphone", backgroundColors: [colorPurple]) }
     public static var upload: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Upload", backgroundColors: [colorBlue]) }
     public static var download: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Download", backgroundColors: [colorGreen]) }
+    
+    public static var welcome: UIImage? { return renderSettingsIcon(name: "Item List/Icons/Hand", backgroundColors: [colorViolet]) }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import Display
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
@@ -99,13 +100,13 @@ private func telewhiteOutgoingTranslationIcon(theme: PresentationTheme, isEnable
         }
         return generateImage(size, rotatedContext: { size, context in
             context.clear(CGRect(origin: CGPoint(), size: size))
-            
+
             context.setFillColor(fillColor.cgColor)
             let backgroundRect = CGRect(origin: CGPoint(), size: size)
             let path = UIBezierPath(roundedRect: backgroundRect, cornerRadius: 8.0)
             context.addPath(path.cgPath)
             context.fillPath()
-            
+
             UIGraphicsPushContext(context)
             let scale: CGFloat = 0.8
             let iconSize = CGSize(width: iconImage.size.width * scale, height: iconImage.size.height * scale)
@@ -126,7 +127,7 @@ private func telewhiteOutgoingTranslationIcon(theme: PresentationTheme, isEnable
         }
         return generateImage(size, rotatedContext: { size, context in
             context.clear(CGRect(origin: CGPoint(), size: size))
-            
+
             UIGraphicsPushContext(context)
             let iconRect = CGRect(
                 x: floor((size.width - iconImage.size.width) / 2.0),
@@ -144,17 +145,17 @@ final class TelewhiteOutgoingTranslationButtonNode: HighlightableButtonNode, Nav
     var isHighlightable: Bool {
         return true
     }
-    
+
     var pressed: (() -> Void)?
     var longPressed: (() -> Void)?
-    
+
     private var longPressRecognizer: UILongPressGestureRecognizer?
-    
+
     override init(pointerStyle: PointerStyle? = nil) {
         super.init(pointerStyle: pointerStyle)
         self.addTarget(self, action: #selector(self.tapAction), forControlEvents: .touchUpInside)
     }
-    
+
     override func didLoad() {
         super.didLoad()
         if self.longPressRecognizer == nil {
@@ -164,17 +165,17 @@ final class TelewhiteOutgoingTranslationButtonNode: HighlightableButtonNode, Nav
             self.view.addGestureRecognizer(recognizer)
         }
     }
-    
+
     @objc private func tapAction() {
         self.pressed?()
     }
-    
+
     @objc private func longPressGesture(_ recognizer: UILongPressGestureRecognizer) {
         if case .began = recognizer.state {
             self.longPressed?()
         }
     }
-    
+
     override func calculateSizeThatFits(_ constrainedSize: CGSize) -> CGSize {
         return CGSize(width: 34.0, height: 44.0)
     }
@@ -217,7 +218,7 @@ func leftNavigationButtonForChatInterfaceState(_ presentationInterfaceState: Cha
                     canClear = false
                 }
             }
-
+            
             if canClear {
                 let buttonItem = UIBarButtonItem(title: strings.Conversation_ClearAll, style: .plain, target: target, action: selector)
                 buttonItem.accessibilityLabel = title
@@ -230,12 +231,12 @@ func leftNavigationButtonForChatInterfaceState(_ presentationInterfaceState: Cha
             }
         }
     }
-
+    
     if case let .customChatContents(customChatContents) = presentationInterfaceState.subject {
         switch customChatContents.kind {
         case .hashTagSearch:
             break
-        case .quickReplyMessageInput, .businessLinkSetup:
+        case .quickReplyMessageInput, .businessLinkSetup, .welcomeMessages:
             if let currentButton = currentButton, currentButton.action == .dismiss {
                 return currentButton
             } else {
@@ -245,11 +246,11 @@ func leftNavigationButtonForChatInterfaceState(_ presentationInterfaceState: Cha
             }
         }
     }
-
+    
     return nil
 }
 
-func rightNavigationButtonForChatInterfaceState(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, strings: PresentationStrings, currentButton: ChatNavigationButton?, target: Any?, selector: Selector?, chatInfoNavigationButton: ChatNavigationButton?, moreInfoNavigationButton: ChatNavigationButton?) -> ChatNavigationButton? {
+func rightNavigationButtonForChatInterfaceState(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, strings: PresentationStrings, currentButton: ChatNavigationButton?, target: Any?, selector: Selector?, chatInfoNavigationButton: ChatNavigationButton?, moreInfoNavigationButton: ChatNavigationButton?, sideListKind: ChatSideListKind?) -> ChatNavigationButton? {
     if case .standard(.previewing) = presentationInterfaceState.mode {
         return nil
     }
@@ -259,7 +260,7 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             hasMessages = true
         }
     }
-
+    
     if let _ = presentationInterfaceState.interfaceState.selectionState {
         if case .messageOptions = presentationInterfaceState.subject {
             return nil
@@ -267,15 +268,25 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
         if let currentButton = currentButton, currentButton.action == .cancelMessageSelection {
             return currentButton
         } else {
-            let buttonItem = UIBarButtonItem(title: "___done", style: .plain, target: target, action: selector)
+            let buttonItem = UIBarButtonItem(title: strings.Common_Cancel, style: .plain, target: target, action: selector)
             buttonItem.accessibilityLabel = strings.Common_Cancel
             return ChatNavigationButton(action: .cancelMessageSelection, buttonItem: buttonItem)
         }
     }
-
+    
+    if sideListKind != nil {
+        if let currentButton, currentButton.action == .toggleSideList {
+            return currentButton
+        } else {
+            let buttonItem = UIBarButtonItem(image: generateTintedImage(image: UIImage(bundleImageName: "Chat/Title Panels/SideListIcon"), color: presentationInterfaceState.theme.rootController.navigationBar.primaryTextColor), style: .plain, target: target, action: selector)
+            buttonItem.accessibilityLabel = strings.Chat_SideList_Open
+            return ChatNavigationButton(action: .toggleSideList, buttonItem: buttonItem)
+        }
+    }
+    
     if case let .replyThread(message) = presentationInterfaceState.chatLocation, message.peerId == context.account.peerId {
         let isTags = presentationInterfaceState.hasSearchTags
-
+        
         if case .search(isTags) = currentButton?.action {
             return currentButton
         } else {
@@ -284,10 +295,10 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             return ChatNavigationButton(action: .search(hasTags: isTags), buttonItem: buttonItem)
         }
     }
-
+    
     if let channel = presentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isMonoForum, case .peer = presentationInterfaceState.chatLocation {
         let displaySearch = hasMessages
-
+        
         if displaySearch {
             if case .search(false) = currentButton?.action {
                 return currentButton
@@ -300,10 +311,10 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             return nil
         }
     }
-
+    
     if let user = presentationInterfaceState.renderedPeer?.peer as? TelegramUser, user.isForum, case .peer = presentationInterfaceState.chatLocation {
         let displaySearch = hasMessages
-
+        
         if displaySearch {
             if case .search(false) = currentButton?.action {
                 return currentButton
@@ -316,7 +327,7 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             return nil
         }
     }
-
+    
     if let channel = presentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum, let moreInfoNavigationButton = moreInfoNavigationButton {
         if case .replyThread = presentationInterfaceState.chatLocation {
         } else {
@@ -326,22 +337,22 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             }
         }
     }
-
+    
     if let user = presentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), let moreInfoNavigationButton = moreInfoNavigationButton {
         if case .pinnedMessages = presentationInterfaceState.subject {
         } else {
             return moreInfoNavigationButton
         }
     }
-
+    
     if case .messageOptions = presentationInterfaceState.subject {
         return nil
     }
-
+    
     if case .pinnedMessages = presentationInterfaceState.subject {
         return nil
     }
-
+    
     if case let .customChatContents(customChatContents) = presentationInterfaceState.subject {
         switch customChatContents.kind {
         case .hashTagSearch:
@@ -367,9 +378,11 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
                 buttonItem.accessibilityLabel = strings.Common_Done
                 return ChatNavigationButton(action: .edit, buttonItem: buttonItem)
             }
+        case .welcomeMessages:
+            return nil
         }
     }
-
+    
     if case .replyThread = presentationInterfaceState.chatLocation {
         if let channel = presentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum {
         } else if hasMessages {
@@ -407,30 +420,30 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
             }
         }
     }
-
+    
     if case .scheduledMessages = presentationInterfaceState.subject {
         return chatInfoNavigationButton
     }
-
+    
     if case .standard(.previewing) = presentationInterfaceState.mode {
         return chatInfoNavigationButton
     } else if let peerId = presentationInterfaceState.chatLocation.peerId {
         if presentationInterfaceState.accountPeerId == peerId {
             var displaySearchButton = false
-
+            
             if case .replyThread = presentationInterfaceState.chatLocation {
                 displaySearchButton = true
             }
-
+            
             if case .scheduledMessages = presentationInterfaceState.subject {
                 return chatInfoNavigationButton
             } else {
                 displaySearchButton = true
             }
-
+            
             if displaySearchButton {
                 let isTags = presentationInterfaceState.hasSearchTags
-
+                
                 if case .search(isTags) = currentButton?.action {
                     return currentButton
                 } else {
@@ -445,11 +458,10 @@ func rightNavigationButtonForChatInterfaceState(context: AccountContext, present
     return chatInfoNavigationButton
 }
 
-func secondaryRightNavigationButtonForChatInterfaceState(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, strings: PresentationStrings, currentButton: ChatNavigationButton?, target: Any?, selector: Selector?, chatInfoNavigationButton: ChatNavigationButton?, moreInfoNavigationButton: ChatNavigationButton?) -> ChatNavigationButton? {
+func secondaryRightNavigationButtonForChatInterfaceState(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, strings: PresentationStrings, currentButton: ChatNavigationButton?, target: Any?, selector: Selector?, chatInfoNavigationButton: ChatNavigationButton?, moreInfoNavigationButton: ChatNavigationButton?, sideListKind: ChatSideListKind?) -> ChatNavigationButton? {
     if presentationInterfaceState.interfaceState.selectionState != nil {
         return nil
     }
-
     var telewhiteGhostPeerId: EnginePeer.Id?
     if case .standard(.default) = presentationInterfaceState.mode, presentationInterfaceState.subject == nil, let mainPeer = presentationInterfaceState.renderedPeer?.chatMainPeer {
         if let user = mainPeer as? TelegramUser, user.id != context.account.peerId, !user.id.isSecretChat, user.isGenericUser {
@@ -478,12 +490,27 @@ func secondaryRightNavigationButtonForChatInterfaceState(context: AccountContext
         }
     }
 
+    if let sideListKind {
+        // Saved Messages keeps its search beside the sidebar button.
+        if case .savedMessages = sideListKind {
+            let isTags = presentationInterfaceState.hasSearchTags
+            if case .search(isTags) = currentButton?.action {
+                return currentButton
+            } else {
+                let buttonItem = UIBarButtonItem(image: isTags ? PresentationResourcesRootController.navigationSearchTagIcon(presentationInterfaceState.theme) : PresentationResourcesRootController.navigationSearchIcon(presentationInterfaceState.theme), style: .plain, target: target, action: selector)
+                buttonItem.accessibilityLabel = strings.Conversation_Search
+                return ChatNavigationButton(action: .search(hasTags: isTags), buttonItem: buttonItem)
+            }
+        }
+        return nil
+    }
+
     if case .standard(.default) = presentationInterfaceState.mode {
         if case .peer(context.account.peerId) = presentationInterfaceState.chatLocation, presentationInterfaceState.subject != .scheduledMessages, presentationInterfaceState.hasSavedChats {
             return moreInfoNavigationButton
         }
     }
-
+    
     return nil
 }
 
@@ -537,7 +564,7 @@ func quaternaryRightNavigationButtonForChatInterfaceState(context: AccountContex
 
     let isEnabled = settings.isOutgoingTranslationEnabled(for: chatMainPeer.id)
     let rawPeerId = chatMainPeer.id.toInt64()
-    
+
     if currentButton?.action == .toggleOutgoingTranslation(peerId: rawPeerId, isEnabled: isEnabled) {
         return currentButton
     } else {

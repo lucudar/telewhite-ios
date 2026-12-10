@@ -1,8 +1,9 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
+
 
 private func telewhiteHideReadReceiptsEnabled(for peerId: PeerId?) -> Bool {
     let defaults = UserDefaults.standard
@@ -77,7 +78,27 @@ private func withTakenOperation(postbox: Postbox, peerId: PeerId, tagLocalIndex:
     } |> switchToLatest
 }
 
+/// On the core path (the Lean sync core on) the entries go to the outbox's machine, which sends a peer's queued ids as one
+/// request (union, M6b); otherwise each runs here.
 func managedSynchronizeConsumeMessageContentOperations(postbox: Postbox, network: Network, stateManager: AccountStateManager) -> Signal<Void, NoError> {
+    if stateManager.usesLeanSyncCore {
+        return syncCoreOutboxLoop(postbox: postbox, stateManager: stateManager, tag: .consumeContents, runner: SyncCoreOutboxRunner(pick: .all, run: { transaction, entries, _, attempt in
+            var messageIds: [MessageId] = []
+            var seen = Set<MessageId>()
+            for entry in entries {
+                if let operation = entry.contents as? SynchronizeConsumeMessageContentsOperation {
+                    for id in operation.messageIds where !seen.contains(id) {
+                        seen.insert(id)
+                        messageIds.append(id)
+                    }
+                }
+            }
+            guard let peerId = entries.first?.peerId, !messageIds.isEmpty else {
+                return .complete()
+            }
+            return synchronizeConsumeMessageContents(transaction: transaction, network: network, stateManager: stateManager, peerId: peerId, operation: SynchronizeConsumeMessageContentsOperation(messageIds: messageIds), once: attempt)
+        }))
+    }
     return Signal { _ in
         let helper = Atomic<ManagedSynchronizeConsumeMessageContentsOperationHelper>(value: ManagedSynchronizeConsumeMessageContentsOperationHelper())
         
@@ -125,15 +146,14 @@ func managedSynchronizeConsumeMessageContentOperations(postbox: Postbox, network
     }
 }
 
-private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation) -> Signal<Void, NoError> {
-    // Ghost mode: drop the readMessageContents call. The operation-log entry is
-    // still removed by the caller's `then`, so nothing re-queues; only the
-    // server-visible "content read" receipt is suppressed.
+private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
+    // Telewhite: shared by both the legacy manager and the 13.5 Lean sync outbox.
+    // Completing here drops the operation without sending a content-read receipt.
     if telewhiteHideReadReceiptsEnabled(for: peerId) {
         return .complete()
     }
     if peerId.namespace == Namespaces.Peer.CloudUser || peerId.namespace == Namespaces.Peer.CloudGroup {
-        return network.request(Api.functions.messages.readMessageContents(id: operation.messageIds.map { $0.id }))
+        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: operation.messageIds.map { $0.id })), once: once, logTag: "SynchronizeConsumeMessageContents", describe: { "messages.readMessageContents" })
         |> map(Optional.init)
         |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
             return .single(nil)
@@ -150,7 +170,7 @@ private func synchronizeConsumeMessageContents(transaction: Transaction, network
         }
     } else if peerId.namespace == Namespaces.Peer.CloudChannel {
         if let peer = transaction.getPeer(peerId), let inputChannel = apiInputChannel(peer) {
-            return network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: operation.messageIds.map { $0.id }))
+            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: operation.messageIds.map { $0.id })), once: once, logTag: "SynchronizeConsumeMessageContents", describe: { "channels.readMessageContents" })
             |> map(Optional.init)
             |> `catch` { _ -> Signal<Api.Bool?, NoError> in
                 return .single(nil)

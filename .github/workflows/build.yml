@@ -3,7 +3,7 @@ name: iOS IPA
 on:
   push:
     # master is the live branch; other branches build on demand via workflow_dispatch.
-    branches: [master]
+    branches: [master, update/13.5]
     # Documentation-only pushes cannot change the IPA, so they must not spend an hour of
     # runner time and publish a duplicate release. Use workflow_dispatch to force a build.
     paths-ignore:
@@ -33,7 +33,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Telegram 13.x pins Xcode 27.1 / macOS 27 (versions.json); the macos-26 image only has
+    # Xcode 26.x. GitHub serves Xcode 27 on its own image label (GA since 2026-11-23).
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v4
@@ -143,6 +145,9 @@ jobs:
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_telegram_ios"
 
           python3 build-system/Make/ImportCertificates.py --path build-input/generated-codesigning/certs
+          # Bazel drops a failed action's stderr above 1 MB, which hid every Swift error of
+          # TelegramCore in build 270 (2.8 MB of output). Lift the cap; the rc is read by both builds.
+          echo 'build --experimental_ui_max_stdouterr_bytes=-1' >> "$HOME/.bazelrc"
           # --continueOnError forwards bazel's --keep_going: one run reports every
           # broken target instead of stopping at the first. Harmless on a green tree
           # (the IPA is still produced); drop it if runs get too slow.
@@ -220,6 +225,9 @@ jobs:
           if-no-files-found: warn
 
       - name: Generate AltStore source
+        # Only master publishes releases; branch builds (workflow_dispatch) keep their IPAs as
+        # workflow artifacts so a test build never becomes the AltStore/"latest" download.
+        if: github.ref == 'refs/heads/master'
         run: |
           set -euo pipefail
           cd /Users/Shared/telegram-ios
@@ -269,6 +277,9 @@ jobs:
           PY
 
       - name: Publish GitHub Release
+        # Only master publishes releases; branch builds (workflow_dispatch) keep their IPAs as
+        # workflow artifacts so a test build never becomes the AltStore/"latest" download.
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -307,6 +318,9 @@ jobs:
       # Attached separately so a missing extensions IPA (its build step is allowed to fail)
       # cannot stop the release above from being published.
       - name: Attach the extensions IPA to the release
+        # Only master publishes releases; branch builds (workflow_dispatch) keep their IPAs as
+        # workflow artifacts so a test build never becomes the AltStore/"latest" download.
+        if: github.ref == 'refs/heads/master'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

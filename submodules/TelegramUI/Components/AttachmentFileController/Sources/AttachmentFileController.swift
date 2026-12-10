@@ -554,6 +554,7 @@ public enum AttachmentFileControllerSource: Equatable {
     
     case generic
     case poll(PollMode)
+    case richText
 }
 
 public func makeAttachmentFileControllerImpl(
@@ -1129,10 +1130,10 @@ private final class MessageContextExtractedContentSource: ContextExtractedConten
     }
 
     func takeView() -> ContextControllerTakeViewInfo? {
-        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

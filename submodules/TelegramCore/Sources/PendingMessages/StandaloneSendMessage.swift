@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 
@@ -149,9 +149,8 @@ private func telewhiteStandaloneResendableMessages(_ sourceMessage: Message, ori
         return [message]
     }
 
-    // No grouping key is set here on purpose: StandaloneSendEnqueueMessage.groupingKey is never
-    // read back by this path, so an album cannot be assembled and every item simply goes out as
-    // its own message. Setting it would only look like it did something.
+    // Telewhite: reconstructed protected content is sent as individual messages, as in
+    // the fork. Normal standalone forwards retain the 13.5 album batching path below.
     var result: [StandaloneSendEnqueueMessage] = []
     var isTextAttached = false
     for media in resendableMedia {
@@ -176,6 +175,26 @@ private func telewhiteStandaloneResendableMessages(_ sourceMessage: Message, ori
         result.append(message)
     }
 
+    return result
+}
+
+private let standaloneSendMaxAlbumSize = 10
+
+/// Splits messages into the requests that send them, in order: a run of consecutive messages with one non-nil
+/// grouping key is one album (`messages.sendMultiMedia`, at most 10 media), every other message is sent alone.
+func standaloneSendBatches(groupingKeys: [Int64?]) -> [Range<Int>] {
+    var result: [Range<Int>] = []
+    var start = 0
+    while start < groupingKeys.count {
+        var end = start + 1
+        if let groupingKey = groupingKeys[start] {
+            while end < groupingKeys.count && end - start < standaloneSendMaxAlbumSize && groupingKeys[end] == groupingKey {
+                end += 1
+            }
+        }
+        result.append(start ..< end)
+        start = end
+    }
     return result
 }
 
@@ -232,6 +251,7 @@ private func standaloneSendEnqueueMessagesImpl(
         var result: PendingMessageUploadedContentResult
         var media: [Media]
         var attributes: [MessageAttribute]
+        var groupingKey: Int64?
     }
     
     let signals: [Signal<MessageResult, PendingMessageUploadError>] = messages.map { message in
@@ -287,7 +307,7 @@ private func standaloneSendEnqueueMessagesImpl(
                 
         let content = messageContentToUpload(accountPeerId: accountPeerId, network: network, postbox: postbox, auxiliaryMethods: auxiliaryMethods, transformOutgoingMessageMedia: { _, _, _, _ in
             return .single(nil)
-        }, messageMediaPreuploadManager: MessageMediaPreuploadManager(), revalidationContext: MediaReferenceRevalidationContext(), forceReupload: false, isGrouped: false, passFetchProgress: true, forceNoBigParts: false, peerId: peerId, messageId: nil, attributes: attributes, text: text, media: media)
+        }, messageMediaPreuploadManager: MessageMediaPreuploadManager(), revalidationContext: MediaReferenceRevalidationContext(), forceReupload: false, isGrouped: message.groupingKey != nil, passFetchProgress: true, forceNoBigParts: false, peerId: peerId, messageId: nil, attributes: attributes, text: text, media: media)
         let contentResult: Signal<PendingMessageUploadedContentResult, PendingMessageUploadError>
         switch content {
         case let .signal(value, _):
@@ -297,7 +317,7 @@ private func standaloneSendEnqueueMessagesImpl(
         }
         return contentResult
         |> map { contentResult in
-            return MessageResult(result: contentResult, media: media, attributes: attributes)
+            return MessageResult(result: contentResult, media: media, attributes: attributes, groupingKey: message.groupingKey)
         }
     }
     
@@ -307,7 +327,7 @@ private func standaloneSendEnqueueMessagesImpl(
     }
     |> mapToSignal { contentResults -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> in
         var progressSum: Float = 0.0
-        var allResults: [(result: PendingMessageUploadedContentAndReuploadInfo, media: [Media], attributes: [MessageAttribute])] = []
+        var allResults: [(result: PendingMessageUploadedContentAndReuploadInfo, media: [Media], attributes: [MessageAttribute], groupingKey: Int64?)] = []
         var allDone = true
         for result in contentResults {
             switch result.result {
@@ -315,7 +335,7 @@ private func standaloneSendEnqueueMessagesImpl(
                 allDone = false
                 progressSum += value.progress
             case let .content(content):
-                allResults.append((content, result.media, result.attributes))
+                allResults.append((content, result.media, result.attributes, result.groupingKey))
             }
         }
         if allDone {
@@ -323,7 +343,7 @@ private func standaloneSendEnqueueMessagesImpl(
                 return postbox.transaction { transaction -> Signal<Never, StandaloneSendMessagesError> in
                     var state = transaction.getPeerChatState(peerId) as? SecretChatState
 
-                    for (content, media, attributes) in allResults {
+                    for (content, media, attributes, _) in allResults {
                         var text: String = ""
                         switch content.content {
                         case let .text(textValue):
@@ -366,35 +386,55 @@ private func standaloneSendEnqueueMessagesImpl(
                 |> then(.single(.done))
             }
 
-            var sendSignals: [Signal<Never, StandaloneSendMessagesError>] = []
-            
-            for (content, media, attributes) in allResults {
-                var text: String = ""
-                switch content.content {
-                case let .text(textValue):
-                    text = textValue
-                case let .media(_, textValue):
-                    text = textValue
-                default:
-                    break
+            // Only media can go out in an album; the batches are sent one after another so that the messages
+            // arrive in the order they were given.
+            let groupingKeys = allResults.map { result -> Int64? in
+                if case .media = result.result.content {
+                    return result.groupingKey
+                } else {
+                    return nil
                 }
-                
-                sendSignals.append(sendUploadedMessageContent(
-                    postbox: postbox,
-                    network: network,
-                    stateManager: stateManager,
-                    accountPeerId: accountPeerId,
-                    peerId: peerId,
-                    content: content,
-                    text: text,
-                    attributes: attributes,
-                    media: media,
-                    threadId: threadId
-                ))
+            }
+            var sendSignal: Signal<Never, StandaloneSendMessagesError> = .complete()
+            for batch in standaloneSendBatches(groupingKeys: groupingKeys) {
+                if batch.count > 1 {
+                    sendSignal = sendSignal |> then(sendUploadedGroupedMessageContent(
+                        postbox: postbox,
+                        network: network,
+                        stateManager: stateManager,
+                        accountPeerId: accountPeerId,
+                        peerId: peerId,
+                        contents: allResults[batch].map { ($0.result, $0.attributes) },
+                        threadId: threadId
+                    ))
+                } else {
+                    let (content, media, attributes, _) = allResults[batch.lowerBound]
+                    var text: String = ""
+                    switch content.content {
+                    case let .text(textValue):
+                        text = textValue
+                    case let .media(_, textValue):
+                        text = textValue
+                    default:
+                        break
+                    }
+                    
+                    sendSignal = sendSignal |> then(sendUploadedMessageContent(
+                        postbox: postbox,
+                        network: network,
+                        stateManager: stateManager,
+                        accountPeerId: accountPeerId,
+                        peerId: peerId,
+                        content: content,
+                        text: text,
+                        attributes: attributes,
+                        media: media,
+                        threadId: threadId
+                    ))
+                }
             }
             
-            return combineLatest(sendSignals)
-            |> ignoreValues
+            return sendSignal
             |> map { _ -> StandaloneSendMessageStatus in
             }
             |> then(.single(.done))
@@ -546,7 +586,7 @@ private func sendUploadedMessageContent(
                 } else if let attribute = attribute as? SuggestedPostMessageAttribute {
                     suggestedPost = attribute.apiSuggestedPost(fixMinTime: Int32(Date().timeIntervalSince1970 + 10))
                 } else if let attribute = attribute as? RichTextMessageAttribute {
-                    apiRichMessage = attribute.apiInputRichMessage()
+                    apiRichMessage = attribute.apiInputRichMessage(users: apiInputRichMessageUsers(attribute.instantPage, peer: transaction.getPeer))
                     flags |= Int32(1 << 23)
                 }
             }
@@ -607,7 +647,7 @@ private func sendUploadedMessageContent(
                         if let _ = replyPollOption {
                             replyFlags |= 1 << 7
                         }
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: nil))
                     } else if let replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -644,7 +684,7 @@ private func sendUploadedMessageContent(
                         if let _ = replyPollOption {
                             replyFlags |= 1 << 7
                         }
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: replyTodoItemId, pollOption: replyPollOption, quoteRich: nil))
                     } else if let replyToStoryId = replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -661,6 +701,9 @@ private func sendUploadedMessageContent(
                 case let .forward(sourceInfo):
                     if topMsgId != nil {
                         flags |= Int32(1 << 9)
+                    }
+                    if Namespaces.Message.allEphemeral.contains(sourceInfo.messageId.namespace) {
+                        flags |= 1 << 25
                     }
                 
                     if let forwardSourceInfoAttribute = forwardSourceInfoAttribute, let sourcePeer = transaction.getPeer(forwardSourceInfoAttribute.messageId.peerId), let sourceInputPeer = apiInputPeer(sourcePeer) {
@@ -685,7 +728,7 @@ private func sendUploadedMessageContent(
                         if monoforumPeerId != nil {
                             replyFlags |= 1 << 5
                         }
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     } else if let replyToStoryId = replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -700,18 +743,18 @@ private func sendUploadedMessageContent(
 
                     if let replyMessageId = replyMessageId {
                         let replyFlags: Int32 = 0
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     } else if let replyToStoryId = replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
                             replyTo = .inputReplyToStory(.init(peer: inputPeer, storyId: replyToStoryId.id))
                         } else {
                             let replyFlags: Int32 = 0
-                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                         }
                     } else {
                         let replyFlags: Int32 = 0
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: 0, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     }
                 
                     sendMessageRequest = network.request(Api.functions.messages.sendScreenshotNotification(peer: inputPeer, replyTo: replyTo, randomId: uniqueId))
@@ -729,6 +772,7 @@ private func sendUploadedMessageContent(
                 case .acknowledged:
                     return .complete()
                 case let .result(result):
+                    stateManager.subtractPaidMessageStars(attributes: attributes)
                     stateManager.addUpdates(result)
                     return .complete()
                 }
@@ -743,6 +787,153 @@ private func sendUploadedMessageContent(
             }
         } else {
             return .complete()
+        }
+    }
+    |> castError(StandaloneSendMessagesError.self)
+    |> switchToLatest
+}
+
+/// Sends uploaded media messages as one album (`messages.sendMultiMedia`). The request-wide options (reply, silent,
+/// schedule, send-as) come from the first message, as in `PendingMessageManager.sendGroupMessagesContent`; the paid
+/// message price is per message.
+private func sendUploadedGroupedMessageContent(
+    postbox: Postbox,
+    network: Network,
+    stateManager: AccountStateManager,
+    accountPeerId: PeerId,
+    peerId: PeerId,
+    contents: [(content: PendingMessageUploadedContentAndReuploadInfo, attributes: [MessageAttribute])],
+    threadId: Int64?
+) -> Signal<Never, StandaloneSendMessagesError> {
+    return postbox.transaction { transaction -> Signal<Never, StandaloneSendMessagesError> in
+        guard let firstAttributes = contents.first?.attributes, peerId.namespace != Namespaces.Peer.SecretChat, let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) else {
+            return .fail(StandaloneSendMessagesError(peerId: peerId, reason: .none))
+        }
+
+        var replyMessageId: Int32?
+        var topMsgId: Int32?
+        var monoforumPeerId: Api.InputPeer?
+        if let threadId {
+            if let channel = peer as? TelegramChannel, channel.flags.contains(.isMonoforum) {
+                if let monoforumTargetPeer = transaction.getPeer(PeerId(threadId)) {
+                    monoforumPeerId = apiInputPeer(monoforumTargetPeer)
+                }
+            } else {
+                replyMessageId = Int32(clamping: threadId)
+                topMsgId = Int32(clamping: threadId)
+            }
+        }
+        var replyToStoryId: StoryId?
+        var scheduleTime: Int32?
+        var sendAsPeerId: PeerId?
+        var allowPaidStars: Int64?
+
+        var flags: Int32 = 0
+        flags |= (1 << 7)
+
+        for attribute in firstAttributes {
+            if let replyAttribute = attribute as? ReplyMessageAttribute {
+                replyMessageId = replyAttribute.messageId.id
+            } else if let attribute = attribute as? ReplyStoryAttribute {
+                replyToStoryId = attribute.storyId
+            } else if let attribute = attribute as? NotificationInfoMessageAttribute {
+                if attribute.flags.contains(.muted) {
+                    flags |= Int32(1 << 5)
+                }
+            } else if let attribute = attribute as? OutgoingScheduleInfoMessageAttribute {
+                flags |= Int32(1 << 10)
+                scheduleTime = attribute.scheduleTime
+            } else if let attribute = attribute as? SendAsMessageAttribute {
+                sendAsPeerId = attribute.peerId
+            } else if let attribute = attribute as? PaidStarsMessageAttribute {
+                allowPaidStars = attribute.stars.value * Int64(contents.count)
+            }
+        }
+
+        var bubbleUpEmojiOrStickersets = false
+        var singleMedias: [Api.InputSingleMedia] = []
+        for (content, attributes) in contents {
+            guard case let .media(inputMedia, text) = content.content else {
+                return .fail(StandaloneSendMessagesError(peerId: peerId, reason: .none))
+            }
+            var uniqueId: Int64 = 0
+            var messageEntities: [Api.MessageEntity]?
+            for attribute in attributes {
+                if let outgoingInfo = attribute as? OutgoingMessageInfoAttribute {
+                    uniqueId = outgoingInfo.uniqueId
+                    if !outgoingInfo.bubbleUpEmojiOrStickersets.isEmpty {
+                        bubbleUpEmojiOrStickersets = true
+                    }
+                } else if let attribute = attribute as? TextEntitiesMessageAttribute {
+                    var associatedPeers = SimpleDictionary<PeerId, Peer>()
+                    for attributePeerId in attribute.associatedPeerIds {
+                        if let peer = transaction.getPeer(attributePeerId) {
+                            associatedPeers[peer.id] = peer
+                        }
+                    }
+                    messageEntities = apiTextAttributeEntities(attribute, associatedPeers: associatedPeers)
+                }
+            }
+            if uniqueId == 0 {
+                uniqueId = Int64.random(in: Int64.min ... Int64.max)
+            }
+
+            var singleFlags: Int32 = 0
+            if let _ = messageEntities {
+                singleFlags |= 1 << 0
+            }
+            singleMedias.append(.inputSingleMedia(.init(flags: singleFlags, media: inputMedia, randomId: uniqueId, message: text, entities: messageEntities)))
+        }
+
+        if bubbleUpEmojiOrStickersets {
+            flags |= Int32(1 << 15)
+        }
+
+        var sendAsInputPeer: Api.InputPeer?
+        if let sendAsPeerId = sendAsPeerId, let sendAsPeer = transaction.getPeer(sendAsPeerId), let inputPeer = apiInputPeerOrSelf(sendAsPeer, accountPeerId: accountPeerId) {
+            sendAsInputPeer = inputPeer
+            flags |= (1 << 13)
+        }
+
+        if let _ = allowPaidStars {
+            flags |= 1 << 21
+        }
+
+        var replyTo: Api.InputReplyTo?
+        if let replyMessageId {
+            flags |= 1 << 0
+
+            var replyFlags: Int32 = 0
+            if topMsgId != nil {
+                replyFlags |= 1 << 0
+            }
+            if monoforumPeerId != nil {
+                replyFlags |= 1 << 5
+            }
+            replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: topMsgId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: monoforumPeerId, todoItemId: nil, pollOption: nil, quoteRich: nil))
+        } else if let replyToStoryId {
+            if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
+                flags |= 1 << 0
+                replyTo = .inputReplyToStory(.init(peer: inputPeer, storyId: replyToStoryId.id))
+            }
+        } else if let monoforumPeerId {
+            flags |= 1 << 0
+            replyTo = .inputReplyToMonoForum(.init(monoforumPeerId: monoforumPeerId))
+        }
+
+        return network.request(Api.functions.messages.sendMultiMedia(flags: flags, peer: inputPeer, replyTo: replyTo, multiMedia: singleMedias, scheduleDate: scheduleTime, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars))
+        |> mapToSignal { result -> Signal<Never, MTRpcError> in
+            for content in contents {
+                stateManager.subtractPaidMessageStars(attributes: content.attributes)
+            }
+            stateManager.addUpdates(result)
+            return .complete()
+        }
+        |> mapError { error -> StandaloneSendMessagesError in
+            if let failureReason = sendMessageReasonForError(error.errorDescription) {
+                return StandaloneSendMessagesError(peerId: peerId, reason: failureReason)
+            }
+            return StandaloneSendMessagesError(peerId: peerId, reason: nil)
         }
     }
     |> castError(StandaloneSendMessagesError.self)
@@ -786,17 +977,20 @@ public func standaloneSendMessage(account: Account, peerId: PeerId, text: String
                 case let .progress(progress):
                     return .single(progress)
                 case let .result(result):
-                let sendContent = sendMessageContent(account: account, peerId: peerId, attributes: attributes, content: result, threadId: threadId) |> map({ _ -> Float in return 1.0 })
-                    return .single(1.0) |> then(sendContent |> mapError { _ -> StandaloneSendMessageError in })
+                    // The server's refusal (a blocked user, a restriction, a fee, flood) fails
+                    // the send, so the caller never reports as sent what was not.
+                    let sendContent = sendMessageContent(account: account, peerId: peerId, attributes: attributes, content: result, threadId: threadId) |> map({ _ -> Float in return 1.0 })
+                    return .single(1.0) |> then(sendContent)
                 
             }
         }
 }
 
-private func sendMessageContent(account: Account, peerId: PeerId, attributes: [MessageAttribute], content: StandaloneMessageContent, threadId: Int32?) -> Signal<Void, NoError> {
-    return account.postbox.transaction { transaction -> Signal<Void, NoError> in
+private func sendMessageContent(account: Account, peerId: PeerId, attributes: [MessageAttribute], content: StandaloneMessageContent, threadId: Int32?) -> Signal<Void, StandaloneSendMessageError> {
+    return account.postbox.transaction { transaction -> Signal<Void, StandaloneSendMessageError> in
         if peerId.namespace == Namespaces.Peer.SecretChat {
-            return .complete()
+            // Secret chats cannot be written to from here.
+            return .fail(.generic)
         } else if let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) {
             var uniqueId: Int64 = Int64.random(in: Int64.min ... Int64.max)
             //var forwardSourceInfoAttribute: ForwardSourceInfoAttribute?
@@ -842,7 +1036,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                 } else if let attribute = attribute as? SuggestedPostMessageAttribute {
                     suggestedPost = attribute.apiSuggestedPost(fixMinTime: Int32(Date().timeIntervalSince1970 + 10))
                 } else if let attribute = attribute as? RichTextMessageAttribute {
-                    apiRichMessage = attribute.apiInputRichMessage()
+                    apiRichMessage = attribute.apiInputRichMessage(users: apiInputRichMessageUsers(attribute.instantPage, peer: transaction.getPeer))
                     flags |= Int32(1 << 23)
                 }
             }
@@ -861,7 +1055,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                 flags |= 1 << 21
             }
             
-            let sendMessageRequest: Signal<Api.Updates, NoError>
+            let sendMessageRequest: Signal<Api.Updates, StandaloneSendMessageError>
             switch content {
                 case let .text(text):
                     var replyTo: Api.InputReplyTo?
@@ -869,7 +1063,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                         flags |= 1 << 0
 
                         let replyFlags: Int32 = 0
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     } else if let replyToStoryId = replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -877,12 +1071,12 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                         }
                     } else if let threadId {
                         flags |= 1 << 0
-                        replyTo = .inputReplyToMessage(.init(flags: flags, replyToMsgId: threadId, topMsgId: threadId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: flags, replyToMsgId: threadId, topMsgId: threadId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     }
 
                     sendMessageRequest = account.network.request(Api.functions.messages.sendMessage(flags: flags, peer: inputPeer, replyTo: replyTo, message: text, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: nil, richMessage: apiRichMessage))
-                    |> `catch` { _ -> Signal<Api.Updates, NoError> in
-                        return .complete()
+                    |> mapError { _ -> StandaloneSendMessageError in
+                        return .generic
                     }
                 case let .media(inputMedia, text):
                     var replyTo: Api.InputReplyTo?
@@ -890,7 +1084,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                         flags |= 1 << 0
 
                         let replyFlags: Int32 = 0
-                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: replyFlags, replyToMsgId: replyMessageId, topMsgId: nil, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     } else if let replyToStoryId = replyToStoryId {
                         if let inputPeer = transaction.getPeer(replyToStoryId.peerId).flatMap(apiInputPeer) {
                             flags |= 1 << 0
@@ -898,7 +1092,7 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                         }
                     } else if let threadId {
                         flags |= 1 << 0
-                        replyTo = .inputReplyToMessage(.init(flags: flags, replyToMsgId: threadId, topMsgId: threadId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil))
+                        replyTo = .inputReplyToMessage(.init(flags: flags, replyToMsgId: threadId, topMsgId: threadId, replyToPeerId: nil, quoteText: nil, quoteEntities: nil, quoteOffset: nil, monoforumPeerId: nil, todoItemId: nil, pollOption: nil, quoteRich: nil))
                     }
                 
                     if suggestedPost != nil {
@@ -906,21 +1100,22 @@ private func sendMessageContent(account: Account, peerId: PeerId, attributes: [M
                     }
                 
                     sendMessageRequest = account.network.request(Api.functions.messages.sendMedia(flags: flags, peer: inputPeer, replyTo: replyTo, media: inputMedia, message: text, randomId: uniqueId, replyMarkup: nil, entities: messageEntities, scheduleDate: scheduleTime, scheduleRepeatPeriod: scheduleRepeatPeriod, sendAs: sendAsInputPeer, quickReplyShortcut: nil, effect: nil, allowPaidStars: allowPaidStars, suggestedPost: suggestedPost))
-                    |> `catch` { _ -> Signal<Api.Updates, NoError> in
-                        return .complete()
+                    |> mapError { _ -> StandaloneSendMessageError in
+                        return .generic
                     }
             }
             
             return sendMessageRequest
-            |> mapToSignal { result -> Signal<Void, NoError> in
+            |> mapToSignal { result -> Signal<Void, StandaloneSendMessageError> in
+                account.stateManager.subtractPaidMessageStars(attributes: attributes)
                 return .complete()
             }
-            |> `catch` { _ -> Signal<Void, NoError> in
-            }
         } else {
-            return .complete()
+            // No such peer in the store, or one that cannot be addressed.
+            return .fail(.generic)
         }
     }
+    |> castError(StandaloneSendMessageError.self)
     |> switchToLatest
 }
 

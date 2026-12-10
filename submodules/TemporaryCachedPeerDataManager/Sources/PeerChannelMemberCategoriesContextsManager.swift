@@ -367,24 +367,66 @@ public final class PeerChannelMemberCategoriesContextsManager {
     }
     
     public func updateMemberBannedRights(engine: TelegramEngine, peerId: PeerId, memberId: PeerId, bannedRights: TelegramChatBannedRights?) -> Signal<Void, NoError> {
-        return engine.peers.updateChannelMemberBannedRights(peerId: peerId, memberId: memberId, rights: bannedRights)
-        |> deliverOnMainQueue
-        |> beforeNext { [weak self] (previous, updated, isMember) in
-            if let strongSelf = self {
-                strongSelf.impl.with { impl in
-                    for (contextPeerId, context) in impl.contexts {
-                        if peerId == contextPeerId {
-                            context.replayUpdates([(previous, updated, isMember)])
+        return engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+        |> mapToSignal { [self] peer -> Signal<Void, NoError> in
+            if bannedRights == nil, case .community = peer {
+                return engine.peers.toggleCommunityParticipantBanned(communityId: peerId, participantId: memberId, banned: false)
+                |> `catch` { _ -> Signal<Void, NoError> in
+                    return .complete()
+                }
+                |> deliverOnMainQueue
+                |> beforeCompleted { [weak self] in
+                    if let strongSelf = self {
+                        strongSelf.impl.with { impl in
+                            for (contextPeerId, context) in impl.contexts {
+                                if peerId == contextPeerId {
+                                    context.remove(memberId: memberId)
+                                }
+                            }
                         }
                     }
                 }
-                if !isMember {
-                    strongSelf.removedChannelMembersPipe.putNext([(peerId, memberId)])
+                |> mapToSignal { _ -> Signal<Void, NoError> in
+                    return .complete()
+                }
+            } else {
+                return engine.peers.updateChannelMemberBannedRights(peerId: peerId, memberId: memberId, rights: bannedRights)
+                |> deliverOnMainQueue
+                |> beforeNext { [weak self] (previous, updated, isMember) in
+                    self?.applyBannedRightsResult(peerId: peerId, memberId: memberId, previous: previous, updated: updated, isMember: isMember)
+                }
+                |> mapToSignal { _ -> Signal<Void, NoError> in
+                    return .complete()
                 }
             }
         }
-        |> mapToSignal { _ -> Signal<Void, NoError> in
+        
+    }
+    
+    /// A member removed from a supergroup's members list (`TelegramEngine.Peers.removeChannelMember`): the lists drop
+    /// them as `updateMemberBannedRights` does, and a refusal fails the signal.
+    public func removeMember(engine: TelegramEngine, peerId: PeerId, memberId: PeerId) -> Signal<Void, RemovePeerMemberError> {
+        return engine.peers.removeChannelMember(peerId: peerId, memberId: memberId, rights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max))
+        |> deliverOnMainQueue
+        |> beforeNext { [weak self] (previous, updated, isMember) in
+            self?.applyBannedRightsResult(peerId: peerId, memberId: memberId, previous: previous, updated: updated, isMember: isMember)
+        }
+        |> mapToSignal { _ -> Signal<Void, RemovePeerMemberError> in
             return .complete()
+        }
+    }
+    
+    /// The member lists after a ban or a removal (`updateMemberBannedRights`, `removeMember`).
+    private func applyBannedRightsResult(peerId: PeerId, memberId: PeerId, previous: ChannelParticipant?, updated: RenderedChannelParticipant?, isMember: Bool) {
+        self.impl.with { impl in
+            for (contextPeerId, context) in impl.contexts {
+                if peerId == contextPeerId {
+                    context.replayUpdates([(previous, updated, isMember)])
+                }
+            }
+        }
+        if !isMember {
+            self.removedChannelMembersPipe.putNext([(peerId, memberId)])
         }
     }
     
@@ -447,8 +489,8 @@ public final class PeerChannelMemberCategoriesContextsManager {
         }
     }
     
-    public func join(engine: TelegramEngine, peerId: PeerId, hash: String?) -> Signal<JoinChannelResult, JoinChannelError> {
-        return engine.peers.joinChannel(peerId: peerId, hash: hash)
+    public func join(engine: TelegramEngine, peerId: PeerId, hash: String?, forNews: Bool = false) -> Signal<JoinChannelResult, JoinChannelError> {
+        return engine.peers.joinChannel(peerId: peerId, hash: hash, forNews: forNews)
         |> deliverOnMainQueue
         |> beforeNext { [weak self] result in
             if let self {
