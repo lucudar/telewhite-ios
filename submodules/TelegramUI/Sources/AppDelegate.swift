@@ -2294,8 +2294,15 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     // aggregates from the per-chat states is exactly what Telegram itself does when it resets
     // state, so this only repairs derived data and can never invent or lose an unread message.
     private func telewhiteReindexUnreadCountersIfNeeded() {
-        // The reindex walks the whole chat list index, so it is throttled instead of running on
-        // every single foreground. It stays off the main thread (postbox transaction).
+        // 13.5 rebuilds the counters itself after the counter-tag scheme changes
+        // (reindexUnreadCountersIfNeeded in AccountTaskManager). Never stack a second full
+        // rebuild on the Postbox queue at launch: wait until the chat list is up, and keep the
+        // throttle across launches so a killed app does not restart the rebuild every time.
+        let defaults = UserDefaults.standard
+        let completedKey = "telewhite.unreadReindex.lastCompleted"
+        if Date().timeIntervalSince1970 - defaults.double(forKey: completedKey) < 6.0 * 60.0 * 60.0 {
+            return
+        }
         let timestamp = CFAbsoluteTimeGetCurrent()
         if let previous = self.telewhiteLastUnreadReindexTimestamp, timestamp - previous < 300.0 {
             return
@@ -2305,11 +2312,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let _ = (self.context.get()
         |> filter { $0 != nil }
         |> take(1)
+        |> delay(30.0, queue: Queue.mainQueue())
         |> deliverOnMainQueue).start(next: { context in
             guard let context = context else {
                 return
             }
-            let _ = context.context.engine.messages.debugReindexUnreadCounters().start()
+            let _ = context.context.engine.messages.debugReindexUnreadCounters().start(completed: {
+                defaults.set(Date().timeIntervalSince1970, forKey: completedKey)
+            })
         })
     }
     
